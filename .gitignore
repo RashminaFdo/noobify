@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+web/node_modules/
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
+
+# Runtime binaries & persistent SQLite data
+bin/
+data/
+logs/
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor / Build
+.DS_Store
+Thumbs.db
+.vercel/
+web/.vercel/
+dist/
+*.log
