@@ -1,4 +1,4 @@
-import { AttachmentBuilder } from 'discord.js';
+import { AttachmentBuilder, MessageFlags } from 'discord.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
 import { db } from './database.js';
 import {
@@ -207,7 +207,10 @@ export class LiveHudController {
     }
 
     try {
-      slot.message = await channel.send(payload);
+      slot.message = await channel.send({
+        ...payload,
+        flags: MessageFlags.SuppressNotifications,
+      });
       slot.trackKey = trackKey;
       slot.hasCard = willHaveCard;
       if (!willHaveCard) this.scheduleBackgroundCardUpgrade(trackKey);

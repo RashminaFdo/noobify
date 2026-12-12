@@ -84,14 +84,13 @@ function createBotClient(withMessageContent = true) {
   client.on(Events.MessageCreate, async (message) => {
     try {
       const handled = await handleRequestChannelMessage(message, playerManager);
-      if (handled || !message.guild) return;
+      if (handled || !message.guild || message.author.bot) return;
 
       const player = playerManager.get(message.guild.id);
       if (
         player?.current &&
         player.voiceChannelId &&
-        message.channelId === player.voiceChannelId &&
-        message.id !== player.hud.vcSlot.message?.id
+        message.channelId === player.voiceChannelId
       ) {
         player.hud.scheduleBumpToBottom(message.channelId);
       }
