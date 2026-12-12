@@ -1,5 +1,8 @@
-import { ActionRowBuilder,
-  StringSelectMenuBuilder,, MessageFlags } from 'discord.js';
+import {
+  ActionRowBuilder,
+  MessageFlags,
+  StringSelectMenuBuilder,
+} from 'discord.js';
 import { FILTER_LIST } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
