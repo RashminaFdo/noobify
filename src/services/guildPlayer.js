@@ -6,7 +6,9 @@ import {
   entersState,
   joinVoiceChannel,
 } from '@discordjs/voice';
+import { MessageFlags } from 'discord.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
+import { buildErrorEmbed } from '../utils/embeds.js';
 import { db } from './database.js';
 import { createTrackResource, computeLogVolume } from './streamFactory.js';
 import { fetchRelatedTracks, resolvePlayableUrl } from './resolver.js';
@@ -241,9 +243,29 @@ export class GuildPlayer {
       this.isTransitioning = false;
       console.error(`[GuildPlayer ${this.guildId}] Failed to play "${track.title}":`, err.message);
       this.current = null;
+
+      // Notify Voice Chat silently with exact playback error instead of playing a wrong song!
+      const noticeChannelId = this.voiceChannelId || this.textChannelId;
+      if (noticeChannelId && this.client) {
+        const ch = await this.client.channels.fetch(noticeChannelId).catch(() => null);
+        if (ch?.isTextBased()) {
+          await ch
+            .send({
+              embeds: [
+                buildErrorEmbed(
+                  `${err.message}${this.queue.length > 0 ? '\n⏭️ Skipping to next track...' : ''}`
+                ),
+              ],
+              flags: MessageFlags.SuppressNotifications,
+            })
+            .catch(() => {});
+        }
+      }
+
       if (this.queue.length > 0) {
         return this.playNextTrack();
       }
+      await this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
       throw err;
     }
   }

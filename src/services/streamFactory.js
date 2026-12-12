@@ -432,17 +432,15 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
     }
   }
 
-  // Path 3: Explicit YouTube URL or fallback -> Parallel Hedge (Fast CDN + Verified yt-dlp Preflight!)
+  // Path 3: Exact YouTube / yt-dlp track -> NEVER substitute a wrong/inaccurate song!
   if (!decoderProc) {
     const playableUrl = await resolvePlayableUrl(track);
-    if (track.directMediaUrl) {
+    if (track.directMediaUrl && track.source !== 'youtube') {
       decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, track.directMediaUrl, seekSec, track.isLive);
       processes.push(decoderProc);
     } else {
-      // When cookies.txt is configured, give yt-dlp generous preflight time on 1/8-OCPU cloud VMs so EXACT YouTube audio always plays!
       const hasCookies = Boolean(getYtDlpCookiesPath());
-      const fastFallbackPromise = hasCookies ? Promise.resolve(null) : resolveFastDirectStream(track).catch(() => null);
-      const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 2600);
+      const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 12000);
 
       if (ytdlpCheck.ok) {
         const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
@@ -460,15 +458,13 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
         ytdlpCheck.stream.on('error', () => {});
         decoderProc.stdin.on('error', () => {});
       } else {
-        const fastMatch = (await fastFallbackPromise) || (await resolveFastDirectStream(track).catch(() => null));
-        if (fastMatch?.url) {
-          decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, fastMatch.url, seekSec, track.isLive);
-          processes.push(decoderProc);
-        } else {
-          throw new Error(
-            `Could not stream "${track.title}" right now (${ytdlpCheck.error?.slice(0, 100) || 'no playable source found'}).`
-          );
-        }
+        const cleanReason =
+          (ytdlpCheck.error || '')
+            .split(/\r?\n/)
+            .find((l) => l.includes('ERROR:'))
+            ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
+            ?.slice(0, 140) || 'Track unavailable on YouTube right now.';
+        throw new Error(`Playback error for "${track.title}": ${cleanReason}`);
       }
     }
   }
