@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "title": "Noobify Launch — 100% Free Premium Music Bot for Noobverse!",
+  "features": [
+    "Play from ANY link or word: YouTube, YouTube Mixes (RD...), Spotify Tracks & Playlists (zero API keys!), Apple Music, Deezer, SoundCloud, Bandcamp, Twitch, Direct MP3s, & 10 Free 24/7 Radio Stations",
+    "Public & Private Playlists with custom renaming, YouTube Mix / Spotify importing, collaborative community playlists, and 1-click Save Currently Playing Song button",
+    "Free 24/7 Always-In-Voice mode with auto-rejoin on restart and optional background fallback playlist",
+    "Real-Time Live Synced Karaoke Lyrics powered by LRCLIB.net synced directly to playback & tempo filters",
+    "18 Real-Time FFmpeg Studio Audio Filters (Bass Boost, Nightcore, Vaporwave, 8D Surround, Karaoke Vocal Cut, Phonk, Lo-Fi & more) applied mid-song without losing your spot",
+    "Custom Cyber-Neon High-DPI Now Playing & Noobify Wrapped DJ Stats Cards"
+  ]
+}
