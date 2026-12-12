@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { createAudioResource, StreamType } from '@discordjs/voice';
-import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath } from './binaries.js';
+import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath, getYtDlpCookiesPath } from './binaries.js';
 import { resolvePlayableUrl } from './resolver.js';
 import { resolveFastDirectStream } from './fastAudioEngine.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
@@ -439,9 +439,10 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
       decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, track.directMediaUrl, seekSec, track.isLive);
       processes.push(decoderProc);
     } else {
-      // Run fast CDN lookup (~250ms) in parallel with yt-dlp preflight so fallback has ZERO extra delay!
-      const fastFallbackPromise = resolveFastDirectStream(track).catch(() => null);
-      const ytdlpCheck = await preflightYtDlpStream(playableUrl, 2600);
+      // When cookies.txt is configured, give yt-dlp up to 8s so EXACT YouTube audio always plays!
+      const hasCookies = Boolean(getYtDlpCookiesPath());
+      const fastFallbackPromise = hasCookies ? Promise.resolve(null) : resolveFastDirectStream(track).catch(() => null);
+      const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 8000 : 2600);
 
       if (ytdlpCheck.ok) {
         const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
@@ -459,7 +460,7 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
         ytdlpCheck.stream.on('error', () => {});
         decoderProc.stdin.on('error', () => {});
       } else {
-        const fastMatch = await fastFallbackPromise;
+        const fastMatch = (await fastFallbackPromise) || (await resolveFastDirectStream(track).catch(() => null));
         if (fastMatch?.url) {
           decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, fastMatch.url, seekSec, track.isLive);
           processes.push(decoderProc);

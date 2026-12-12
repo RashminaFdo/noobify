@@ -1,6 +1,6 @@
 import yts from 'yt-search';
 import spotifyUrlInfo from 'spotify-url-info';
-import { runYtDlpJson } from './binaries.js';
+import { getYtDlpCookiesPath, runYtDlpJson } from './binaries.js';
 import { RADIO_MAP, RADIO_STATIONS } from '../config/constants.js';
 import {
   getCachedFastTrack,
@@ -79,6 +79,12 @@ export async function searchTracks(query, limit = 8) {
 export async function resolvePlayableUrl(track) {
   if (track.directMediaUrl && isUrl(track.directMediaUrl)) return track.directMediaUrl;
   if (track.isDirect && isUrl(track.url)) return track.url;
+
+  // When cookies.txt is configured and this is a YouTube track, ALWAYS play the exact YouTube video!
+  if (track.source === 'youtube' && isUrl(track.url) && getYtDlpCookiesPath()) {
+    track.resolvedUrl = track.url;
+    return track.url;
+  }
 
   // Try fast pure-Node 320kbps Studio AAC / SoundCloud v2 first (~250ms!)
   const fast = await resolveFastDirectStream(track);
