@@ -439,10 +439,10 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
       decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, track.directMediaUrl, seekSec, track.isLive);
       processes.push(decoderProc);
     } else {
-      // When cookies.txt is configured, give yt-dlp up to 8s so EXACT YouTube audio always plays!
+      // When cookies.txt is configured, give yt-dlp generous preflight time on 1/8-OCPU cloud VMs so EXACT YouTube audio always plays!
       const hasCookies = Boolean(getYtDlpCookiesPath());
       const fastFallbackPromise = hasCookies ? Promise.resolve(null) : resolveFastDirectStream(track).catch(() => null);
-      const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 8000 : 2600);
+      const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 2600);
 
       if (ytdlpCheck.ok) {
         const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
