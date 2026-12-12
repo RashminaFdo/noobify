@@ -1,0 +1,209 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { BRAND } from '../config/constants.js';
+import { db } from '../services/database.js';
+import { buildIdleRequestBanner } from '../services/requestChannel.js';
+import { buildErrorEmbed, buildInfoEmbed, buildSuccessEmbed } from '../utils/embeds.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'));
+
+export const setupCommand = {
+  data: new SlashCommandBuilder()
+    .setName('setup')
+    .setDescription('Configure Noobify server features (Dedicated Request Channel, DJ Role, Vote-Skip).')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((sub) =>
+      sub
+        .setName('request-channel')
+        .setDescription('Create a zero-command #noobify-requests hub where members just type song names or paste links!')
+        .addChannelOption((o) =>
+          o
+            .setName('channel')
+            .setDescription('Existing text channel to turn into the hub (or leave blank to auto-create #noobify-requests)')
+            .addChannelTypes(ChannelType.GuildText)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('dj-role')
+        .setDescription('Set or clear an optional DJ role for queue moderation')
+        .addRoleOption((o) => o.setName('role').setDescription('DJ Role (leave blank to allow everyone)'))
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('vote-skip')
+        .setDescription('Toggle fair Vote-Skip when 3+ listeners are in voice')
+        .addBooleanOption((o) => o.setName('enabled').setDescription('Enable Vote-Skip?').setRequired(true))
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('announce')
+        .setDescription('Toggle automatic Now Playing HUD cards on track change')
+        .addBooleanOption((o) => o.setName('enabled').setDescription('Announce each track?').setRequired(true))
+    )
+    .addSubcommand((sub) => sub.setName('status').setDescription('View all current Noobify server settings')),
+
+  async execute(interaction) {
+    const sub = interaction.options.getSubcommand();
+    const guildId = interaction.guildId;
+
+    if (sub === 'status') {
+      const s = db.getGuildSettings(guildId);
+      const embed = buildInfoEmbed(
+        '⚙️ Noobify Server Configuration',
+        `• **24/7 Mode:** ${s.mode_247 ? `🟢 ON (<#${s.voice_channel_id_247}>)` : '⚪ OFF'}\n` +
+          `• **Smart Autoplay:** ${s.autoplay ? '🟢 ON' : '⚪ OFF'}\n` +
+          `• **Default Volume:** \`${s.default_volume}%\`\n` +
+          `• **Request Hub Channel:** ${s.request_channel_id ? `<#${s.request_channel_id}>` : 'Not configured'}\n` +
+          `• **DJ Role:** ${s.dj_role_id ? `<@&${s.dj_role_id}>` : 'Everyone'}\n` +
+          `• **Vote-Skip:** ${s.vote_skip_enabled ? '🟢 ON' : '⚪ OFF'}\n` +
+          `• **Track Announcements:** ${s.announce_tracks ? '🟢 ON' : '⚪ OFF'}`,
+        BRAND.COLORS.CYAN
+      );
+      return interaction.reply({ embeds: [embed], ephemeral: true });
+    }
+
+    if (sub === 'dj-role') {
+      const role = interaction.options.getRole('role');
+      db.updateGuildSettings(guildId, { dj_role_id: role ? role.id : null });
+      return interaction.reply({
+        embeds: [
+          buildSuccessEmbed(role ? `🎧 DJ Role set to <@&${role.id}>.` : '🎧 Cleared DJ Role — everyone can control playback.'),
+        ],
+      });
+    }
+
+    if (sub === 'vote-skip') {
+      const enabled = interaction.options.getBoolean('enabled', true);
+      db.updateGuildSettings(guildId, { vote_skip_enabled: enabled ? 1 : 0 });
+      return interaction.reply({
+        embeds: [buildSuccessEmbed(`🗳️ Vote-Skip is now **${enabled ? 'ENABLED' : 'DISABLED'}**.`)],
+      });
+    }
+
+    if (sub === 'announce') {
+      const enabled = interaction.options.getBoolean('enabled', true);
+      db.updateGuildSettings(guildId, { announce_tracks: enabled ? 1 : 0 });
+      return interaction.reply({
+        embeds: [buildSuccessEmbed(`📢 Track announcements are now **${enabled ? 'ENABLED' : 'DISABLED'}**.`)],
+      });
+    }
+
+    if (sub === 'request-channel') {
+      await interaction.deferReply({ ephemeral: true });
+      try {
+        let channel = interaction.options.getChannel('channel');
+        if (!channel) {
+          channel = await interaction.guild.channels.create({
+            name: 'noobify-requests',
+            type: ChannelType.GuildText,
+            topic: '🎧 Type any song name or paste ANY link (YouTube, Spotify, Mixes, SoundCloud) to play instantly with Noobify!',
+          });
+        }
+        const banner = await channel.send(buildIdleRequestBanner());
+        db.updateGuildSettings(guildId, {
+          request_channel_id: channel.id,
+          request_message_id: banner.id,
+        });
+        return interaction.editReply({
+          embeds: [
+            buildSuccessEmbed(
+              `🎧 Created Noobify Request Hub in <#${channel.id}>!\nMembers can now just paste any link or type any song name there without slash commands. *(Note: Make sure Message Content Intent is enabled in Discord Developer Portal for zero-command mode!)*`
+            ),
+          ],
+        });
+      } catch (err) {
+        return interaction.editReply({ embeds: [buildErrorEmbed(`Could not set up request channel: ${err.message}`)] });
+      }
+    }
+  },
+};
+
+export const helpCommand = {
+  data: new SlashCommandBuilder()
+    .setName('help')
+    .setDescription('Explore all 100% free Noobify commands & features for Noobverse!'),
+
+  async execute(interaction) {
+    const embed = new EmbedBuilder()
+      .setColor(BRAND.COLORS.CYAN)
+      .setTitle('🎧 Noobify Command Guide — 100% Free Forever')
+      .setDescription('Every "paid/premium" Discord music bot feature — built custom for **Noobverse** at **$0 cost**!')
+      .addFields(
+        {
+          name: '▶️ Play & Discovery',
+          value:
+            '`/play <link or word>` — YouTube, YT Mix, Spotify, Apple, Deezer, SoundCloud, Twitch, Direct MP3, or ANY word (with live autocomplete!)\n' +
+            '`/search <word>` — Pick from top 10 interactive results\n' +
+            '`/radio <station>` — 10 built-in 24/7 free radio streams',
+          inline: false,
+        },
+        {
+          name: '💿 Public & Private Playlists',
+          value:
+            '`/playlist import` — Import a YouTube Mix / YT Playlist / Spotify Playlist & **rename it anything**\n' +
+            '`/playlist create` — Make a new 🌐 Public or 🔒 Private playlist\n' +
+            '`/playlist list` / `view` / `play` — Browse & play any public playlist or your private vault\n' +
+            '`/playlist add` / `addcurrent` / `savequeue` / `rename` / `visibility` / `clone` / `remove` / `delete`\n' +
+            '`/like` — Quick-save the playing song to your ❤️ Liked Songs',
+          inline: false,
+        },
+        {
+          name: '🎛️ Studio Audio, 24/7 & Live Lyrics',
+          value:
+            '`/247` — Stay in voice 24/7 even when everyone leaves + auto-rejoin + fallback playlist\n' +
+            '`/lyrics [live|full]` — Real-Time Auto-Scrolling Synced Karaoke Lyrics!\n' +
+            '`/filter` — 18 Real-Time FFmpeg Studio Filters (Bass Boost, Nightcore, Vaporwave, 8D, Karaoke, Phonk, Lo-Fi...)\n' +
+            '`/volume <0-200>` · `/seek <1:30|+15|-15>` · `/loop` · `/autoplay` · `/shuffle` · `/queueops`',
+          inline: false,
+        },
+        {
+          name: '🏆 Social, Sessions & Admin',
+          value:
+            '`/musicstats` — High-DPI Noobify Wrapped DJ Card + Noobverse Roasts!\n' +
+            '`/leaderboard` · `/grab` (DM song) · `/sleeptimer` · `/session <save|resume|list>` · `/setup`',
+          inline: false,
+        }
+      )
+      .setFooter({ text: 'Noobify • Built for Noobverse by Rashmina Fernando (rashmina.dev)' });
+
+    await interaction.reply({ embeds: [embed] });
+  },
+};
+
+export const aboutCommand = {
+  data: new SlashCommandBuilder()
+    .setName('about')
+    .setDescription('Learn about Noobify, its tech stack, and its developer.'),
+
+  async execute(interaction) {
+    const embed = new EmbedBuilder()
+      .setColor(BRAND.COLORS.MAGENTA)
+      .setTitle('🎧 Noobify — Noobverse Music Bot')
+      .setDescription(
+        'Custom-built, 100% cost-free Discord music powerhouse for the **Noobverse** community — unlocking 24/7 voice mode, Public & Private shared playlists, YouTube Mix & Spotify imports, Real-Time Live Synced Karaoke Lyrics, 18 Studio FFmpeg Audio Filters, and Cyber-Neon HUD cards.'
+      )
+      .addFields(
+        { name: '👨‍💻 Developer', value: `**${BRAND.AUTHOR}**\n🌐 [rashmina.dev](${BRAND.WEBSITE})`, inline: true },
+        { name: '📦 Version', value: `\`v${pkg.version}\``, inline: true },
+        { name: '💸 Cost', value: '**$0 Forever** (Self-Hosted)', inline: true },
+        {
+          name: '⚙️ Tech Stack',
+          value:
+            '• **Runtime:** Node.js 24 ESM + Built-in `node:sqlite` (WAL)\n' +
+            '• **Discord Voice:** `discord.js` v14 + `@discordjs/voice` v0.19 + `@snazzah/davey` (DAVE E2EE)\n' +
+            '• **Media Engine:** `yt-dlp` (`--js-runtimes node`) + `FFmpeg` 18-Filter PCM Pipeline\n' +
+            '• **Visual Cards:** `@resvg/resvg-js` High-DPI SVG→PNG\n' +
+            '• **Lyrics:** `LRCLIB.net` Real-Time Synced LRC API',
+          inline: false,
+        }
+      )
+      .setFooter({ text: 'Built for Noobverse • github.com/RashminaFdo/noobify' })
+      .setTimestamp();
+
+    await interaction.reply({ embeds: [embed] });
+  },
+};
