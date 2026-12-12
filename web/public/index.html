@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Noobify — 100% Free Discord Music Bot for Noobverse</title>
+  <meta name="description" content="Noobify is the 100% free, zero-paywall Discord music bot for Noobverse: Public & Private Playlists, YouTube Mix & Spotify Imports, 24/7 Voice Mode, Live Synced Karaoke Lyrics, and 18 Studio FFmpeg Filters." />
+  <link rel="icon" type="image/jpeg" href="/noobify-logo.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Orbitron:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-glow glow-cyan"></div>
+  <div class="bg-glow glow-magenta"></div>
+
+  <header class="navbar">
+    <div class="nav-inner">
+      <a href="#top" class="brand">
+        <img src="/noobify-logo.jpg" alt="Noobify Logo" class="brand-logo" />
+        <span class="brand-text"><span class="cyan">NOOB</span><span class="magenta">IFY</span></span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#filter-lab">Audio Filter Lab</a>
+        <a href="#playlists">Public Playlists</a>
+        <a href="#commands">Commands</a>
+        <a href="#compare">$0 vs Paid</a>
+      </nav>
+      <div class="nav-actions">
+        <a href="https://github.com/RashminaFdo/noobify" target="_blank" rel="noopener" class="btn btn-ghost">GitHub</a>
+        <button id="inviteBtn" class="btn btn-neon">Invite to Discord</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="hero-content">
+        <div class="pill-badge">
+          <span class="pulse-dot"></span>
+          BUILT FOR NOOBVERSE • 100% COST-FREE FOREVER
+        </div>
+        <h1 class="hero-title">
+          Every "Paid" Discord Music Feature.<br />
+          <span class="gradient-text">Zero Subscriptions.</span>
+        </h1>
+        <p class="hero-subtitle">
+          Play music from <strong>ANY link or word</strong> — YouTube Mixes, Spotify Playlists (no API key), Apple Music, Deezer, SoundCloud, Twitch, or 24/7 Radio. Build <strong>Public &amp; Private Playlists</strong>, sing along with <strong>Live Synced Karaoke Lyrics</strong>, and unlock <strong>24/7 Voice Mode + 18 Studio FFmpeg Filters</strong> for free.
+        </p>
+
+        <div class="hero-cta">
+          <a href="#playlists" class="btn btn-neon btn-lg">Explore Public Playlists</a>
+          <a href="#filter-lab" class="btn btn-outline btn-lg">Try Live Audio Filters</a>
+        </div>
+
+        <div class="platform-strip">
+          <span>▶️ YouTube &amp; YT Mix</span>
+          <span>🟢 Spotify Playlists</span>
+          <span>🍎 Apple Music</span>
+          <span>🟣 Deezer</span>
+          <span>☁️ SoundCloud</span>
+          <span>📻 24/7 Radio</span>
+          <span>🎤 Live LRCLIB Lyrics</span>
+        </div>
+      </div>
+
+      <div class="hero-visual">
+        <div class="logo-card">
+          <div class="hud-corner tl"></div>
+          <div class="hud-corner br"></div>
+          <img src="/noobify-logo.jpg" alt="Noobify Noobverse Music Emblem" class="hero-logo" />
+          <div class="live-status-bar" id="liveBotStatus">
+            <span class="status-dot offline" id="statusDot"></span>
+            <span id="statusText">Bot API: Connect live instance below</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURE HIGHLIGHTS -->
+    <section id="features" class="section">
+      <div class="section-head">
+        <span class="eyebrow">ZERO PAYWALLS</span>
+        <h2>Built to Replace Paid Music Bots</h2>
+      </div>
+      <div class="feature-grid">
+        <article class="card">
+          <div class="card-icon cyan">💿</div>
+          <h3>Public &amp; Private Playlists</h3>
+          <p>Import a YouTube Mix or Spotify playlist, rename it anything you want, and choose <strong>Public</strong> (shared &amp; collaborative with Noobverse) or <strong>Private</strong> (strictly locked to you). Click <code>➕ Save to Playlist</code> while any song plays!</p>
+        </article>
+        <article class="card">
+          <div class="card-icon magenta">🌙</div>
+          <h3>True 24/7 Stay-In-Call Mode</h3>
+          <p>Even when everyone leaves the Discord voice channel, Noobify stays connected. Auto-rejoins after bot restarts and can optionally play a gentle fallback background playlist.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon cyan">🎤</div>
+          <h3>Real-Time Live Synced Lyrics</h3>
+          <p>Powered by free <code>LRCLIB.net</code> synced LRC timestamps! Highlights the active singing line live in Discord — even adjusting automatically for Nightcore &amp; Vaporwave tempo filters.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon magenta">🎛️</div>
+          <h3>18 Real-Time Studio Filters</h3>
+          <p>Bass Boost, Extreme Sub-Bass, Nightcore, Vaporwave, 8D Rotating Surround, Karaoke Vocal Cut, Phonk, Lo-Fi Vinyl, 2x Speed — applied mid-song without losing your timestamp.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon cyan">🎨</div>
+          <h3>Cyber-Neon HUD &amp; Wrapped Cards</h3>
+          <p>Custom high-DPI PNG Now Playing cards &amp; shareable <strong>Noobify Wrapped</strong> DJ stats cards with playful Noobverse roasts, leaderboard ranks, and total minutes streamed.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon magenta">🔐</div>
+          <h3>2026 DAVE E2EE &amp; Zero-Command Hub</h3>
+          <p>Full Discord DAVE (MLS) voice encryption via <code>@snazzah/davey</code>, plus <code>/setup request-channel</code> to turn any channel into a zero-command song drop hub.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE WEB AUDIO FILTER LAB -->
+    <section id="filter-lab" class="section">
+      <div class="section-head">
+        <span class="eyebrow">INTERACTIVE STUDIO PREVIEW</span>
+        <h2>Test Noobify’s Real-Time Audio Filters Live</h2>
+        <p class="section-sub">Click Play Synth Beat below and toggle real Web Audio API filters to preview how Noobify transforms audio live inside Discord voice channels.</p>
+      </div>
+      <div class="lab-panel">
+        <div class="lab-controls">
+          <button id="labPlayBtn" class="btn btn-neon">▶ Play Cyber Synth Loop</button>
+          <span class="lab-active-pill">Active FX: <strong id="labActiveFilter">Off (Pure Studio)</strong></span>
+        </div>
+        <canvas id="eqCanvas" width="880" height="120"></canvas>
+        <div class="filter-pills" id="filterPills"></div>
+      </div>
+    </section>
+
+    <!-- PUBLIC PLAYLIST EXPLORER & LIVE BOT CONNECTOR -->
+    <section id="playlists" class="section">
+      <div class="section-head">
+        <span class="eyebrow">COMMUNITY LIBRARY</span>
+        <h2>Noobverse Public Playlist Explorer</h2>
+        <p class="section-sub">Private playlists are strictly hidden at the SQL level. Connect to your running Noobify bot API (local or Oracle Cloud) to view live Now Playing &amp; community playlists.</p>
+      </div>
+
+      <div class="api-bar">
+        <input id="apiUrlInput" type="text" placeholder="Bot API URL (e.g. http://localhost:3080)" />
+        <button id="connectApiBtn" class="btn btn-neon">Connect Live Bot</button>
+      </div>
+
+      <div id="liveNowPlayingBox" class="now-playing-banner hidden"></div>
+
+      <div class="playlist-grid" id="playlistGrid"></div>
+    </section>
+
+    <!-- SEARCHABLE COMMAND ENCYCLOPEDIA -->
+    <section id="commands" class="section">
+      <div class="section-head">
+        <span class="eyebrow">30 SLASH COMMANDS</span>
+        <h2>Command Encyclopedia</h2>
+      </div>
+      <div class="cmd-toolbar">
+        <input id="cmdSearch" type="text" placeholder="Search commands (e.g. playlist, 247, lyrics, filter, spotify)..." />
+        <div class="cmd-tabs" id="cmdTabs"></div>
+      </div>
+      <div class="cmd-list" id="cmdList"></div>
+    </section>
+
+    <!-- $0 FOREVER VS PAID BOTS -->
+    <section id="compare" class="section">
+      <div class="section-head">
+        <span class="eyebrow">COST COMPARISON</span>
+        <h2>Noobify ($0) vs Paid Discord Music Bots</h2>
+      </div>
+      <div class="table-wrap">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th class="highlight-col">🎧 Noobify (Noobverse)</th>
+              <th>Paid Bots (Pro / VIP)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>24/7 Always-In-Call Voice Mode</td><td class="highlight-col">✅ 100% Free Forever</td><td>❌ $4.99 – $9.99 / mo</td></tr>
+            <tr><td>Public &amp; Private Shared Playlists</td><td class="highlight-col">✅ Unlimited + Collaborative</td><td>❌ Limited / Premium</td></tr>
+            <tr><td>Import YouTube Mixes &amp; Spotify Playlists</td><td class="highlight-col">✅ Free (Zero API Key)</td><td>⚠️ Often Paywalled</td></tr>
+            <tr><td>Real-Time Live Synced Karaoke Lyrics</td><td class="highlight-col">✅ Free (LRCLIB.net)</td><td>❌ Rare / Paid</td></tr>
+            <tr><td>18 Real-Time Studio Audio Filters</td><td class="highlight-col">✅ Free + Mid-Song Seek</td><td>❌ VIP / Patron Only</td></tr>
+            <tr><td>Volume Control (0% – 200%)</td><td class="highlight-col">✅ Free Logarithmic Boost</td><td>❌ Paid Tier</td></tr>
+            <tr><td>Smart Infinite Mix Autoplay</td><td class="highlight-col">✅ Free Forever</td><td>❌ Paid Tier</td></tr>
+            <tr><td>Noobify Wrapped Visual Cards &amp; Roasts</td><td class="highlight-col">✅ Custom @resvg PNGs</td><td>❌ Not Available</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <img src="/noobify-logo.jpg" alt="Noobify" />
+        <div>
+          <strong>NOOBIFY • NOOBVERSE MUSIC</strong>
+          <p>Built by <a href="https://rashmina.dev" target="_blank" rel="noopener">Rashmina Fernando</a> • 100% Open &amp; Cost-Free</p>
+        </div>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/RashminaFdo/noobify" target="_blank" rel="noopener">GitHub Repository</a>
+        <a href="https://rashmina.dev" target="_blank" rel="noopener">rashmina.dev</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- INVITE MODAL -->
+  <div id="inviteModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>🤖 Invite Noobify to Discord</h3>
+      <p>Paste your Discord Application Client ID from the Discord Developer Portal to generate your instant OAuth2 invite URL:</p>
+      <input id="clientIdInput" type="text" placeholder="e.g. 1234567890123456789" />
+      <div class="modal-actions">
+        <button id="openInviteUrlBtn" class="btn btn-neon">Open Discord Invite</button>
+        <button id="closeInviteModalBtn" class="btn btn-ghost">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

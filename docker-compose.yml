@@ -1,0 +1,11 @@
+services:
+  noobify:
+    build: .
+    container_name: noobify-music-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "3080:3080"
+    volumes:
+      - ./data:/app/data
