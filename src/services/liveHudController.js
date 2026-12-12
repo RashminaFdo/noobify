@@ -32,6 +32,7 @@ export class LiveHudController {
     this.cachedCardKey = null;
     this.cachedCardBuffer = null;
     this.cardRenderInFlight = null;
+    this.bumpTimer = null;
   }
 
   startTicker() {
@@ -39,7 +40,22 @@ export class LiveHudController {
     this.ticker = setInterval(() => {
       if (!this.player.current || this.player.isPaused()) return;
       this.refresh({ forceCard: false }).catch(() => {});
-    }, 10_000);
+    }, 5_000);
+  }
+
+  /**
+   * Keeps the single Live Player HUD pinned at the very bottom of Voice Chat
+   * whenever members chat inside the Voice Channel (debounced to avoid spam).
+   */
+  scheduleBumpToBottom(channelId) {
+    if (!this.player.current || !channelId) return;
+    if (this.bumpTimer) clearTimeout(this.bumpTimer);
+    this.bumpTimer = setTimeout(() => {
+      this.bumpTimer = null;
+      if (this.player.current) {
+        this.refresh({ moveToBottomChannelId: channelId }).catch(() => {});
+      }
+    }, 2500);
   }
 
   stopTicker() {
@@ -289,6 +305,10 @@ export class LiveHudController {
 
   async cleanup({ clearMessages = true } = {}) {
     this.stopTicker();
+    if (this.bumpTimer) {
+      clearTimeout(this.bumpTimer);
+      this.bumpTimer = null;
+    }
     if (clearMessages) {
       await Promise.all([
         this.deleteSlotMessage(this.vcSlot),

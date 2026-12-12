@@ -140,14 +140,30 @@ export async function getYtDlpVersion(binPath) {
  * Critically passes `--js-runtimes node:<execPath>` so YouTube EJS signature challenges
  * always resolve cleanly using our Node 24 runtime without needing Deno.
  */
+export function getYtDlpCookiesPath() {
+  if (process.env.YTDLP_COOKIES_PATH && fs.existsSync(process.env.YTDLP_COOKIES_PATH)) {
+    return process.env.YTDLP_COOKIES_PATH;
+  }
+  const defaultCookies = path.resolve(__dirname, '../../cookies.txt');
+  if (fs.existsSync(defaultCookies)) {
+    return defaultCookies;
+  }
+  return null;
+}
+
 export function buildYtDlpBaseArgs() {
-  return [
+  const args = [
     '--js-runtimes',
     `node:${process.execPath}`,
     '--no-warnings',
     '--no-check-certificates',
     '--geo-bypass',
   ];
+  const cookiesPath = getYtDlpCookiesPath();
+  if (cookiesPath) {
+    args.push('--cookies', cookiesPath);
+  }
+  return args;
 }
 
 /**

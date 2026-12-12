@@ -36,33 +36,22 @@ function normalizeTrack(raw, requestedBy = null) {
 }
 
 /**
- * Fast Multi-Source Track Search (~250-500ms, ZERO Python/yt-dlp startup!):
- * Combines 320kbps Studio Catalog JSON + pure-Node YouTube InnerTube JSON.
+ * Fast Real-Song Search (~700ms):
+ * Uses pure-Node YouTube InnerTube JSON FIRST so real official songs (not covers!) always appear first.
  */
 export async function searchTracks(query, limit = 8) {
   const clean = String(query || '').trim();
   if (!clean) return [];
 
-  const [studioRes, ytRes] = await Promise.allSettled([
-    searchStudioTracks(clean, Math.min(limit, 6), 2000),
-    searchYouTubeInnerTube(clean, Math.min(limit, 6), 2400),
-  ]);
-
-  const studio = studioRes.status === 'fulfilled' ? studioRes.value : [];
-  const yt = ytRes.status === 'fulfilled' ? ytRes.value : [];
-
-  const merged = [];
-  const seen = new Set();
-
-  for (const t of [...studio, ...yt]) {
-    const key = `${t.title.toLowerCase().slice(0, 32)}|${t.artist.toLowerCase().slice(0, 16)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(normalizeTrack(t));
-    if (merged.length >= limit) break;
+  const yt = await searchYouTubeInnerTube(clean, limit, 2800);
+  if (yt.length > 0) {
+    return yt.slice(0, limit).map((t) => normalizeTrack(t));
   }
 
-  if (merged.length > 0) return merged;
+  const studio = await searchStudioTracks(clean, limit, 2000);
+  if (studio.length > 0) {
+    return studio.slice(0, limit).map((t) => normalizeTrack(t));
+  }
 
   // Final fallback: yt-search
   try {
@@ -797,19 +786,7 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
     return resolveYouTubeOrYtDlpUrl(query, requestedBy, options);
   }
 
-  // 4. Plain word / song name -> Ultra-fast Studio 320kbps JSON (~250ms) -> YouTube InnerTube JSON (~500ms)
-  const studio = await searchStudioTracks(query, 1, 1800);
-  if (studio.length > 0) {
-    const top = normalizeTrack(studio[0], requestedBy);
-    return {
-      isPlaylist: false,
-      playlistName: null,
-      source: top.source,
-      coverUrl: top.thumbnail,
-      tracks: [top],
-    };
-  }
-
+  // 4. Plain word / song name -> Exact Real YouTube Song via pure-Node InnerTube JSON FIRST!
   const results = await searchTracks(query, 1);
   if (results.length === 0) {
     throw new Error(`No results found for "${query}".`);

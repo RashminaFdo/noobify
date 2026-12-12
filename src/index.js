@@ -80,12 +80,23 @@ function createBotClient(withMessageContent = true) {
     player.handleVoiceChannelEmpty(humansRemaining === 0);
   });
 
-  // Zero-command #noobify-requests channel listener
+  // Zero-command #noobify-requests channel listener + Always-at-Bottom Voice Chat HUD bump
   client.on(Events.MessageCreate, async (message) => {
     try {
-      await handleRequestChannelMessage(message, playerManager);
+      const handled = await handleRequestChannelMessage(message, playerManager);
+      if (handled || !message.guild) return;
+
+      const player = playerManager.get(message.guild.id);
+      if (
+        player?.current &&
+        player.voiceChannelId &&
+        message.channelId === player.voiceChannelId &&
+        message.id !== player.hud.vcSlot.message?.id
+      ) {
+        player.hud.scheduleBumpToBottom(message.channelId);
+      }
     } catch (err) {
-      console.error('[RequestChannel] Error:', err.message);
+      console.error('[MessageCreate] Error:', err.message);
     }
   });
 
