@@ -2,6 +2,12 @@ import yts from 'yt-search';
 import spotifyUrlInfo from 'spotify-url-info';
 import { runYtDlpJson } from './binaries.js';
 import { RADIO_MAP, RADIO_STATIONS } from '../config/constants.js';
+import {
+  getCachedFastTrack,
+  resolveFastDirectStream,
+  searchStudioTracks,
+  searchYouTubeInnerTube,
+} from './fastAudioEngine.js';
 
 const spotify = spotifyUrlInfo(fetch);
 
@@ -19,6 +25,7 @@ function normalizeTrack(raw, requestedBy = null) {
     durationSec: Math.max(0, Math.floor(Number(raw.durationSec || 0))),
     url: String(raw.url || '').trim(),
     resolvedUrl: raw.resolvedUrl || (raw.source === 'youtube' || raw.isDirect ? raw.url : null),
+    directMediaUrl: raw.directMediaUrl || (raw.isDirect ? raw.url : null),
     streamQuery: String(raw.streamQuery || '').trim(),
     thumbnail: String(raw.thumbnail || '').trim(),
     source: raw.source || 'youtube',
@@ -29,65 +36,68 @@ function normalizeTrack(raw, requestedBy = null) {
 }
 
 /**
- * Fast YouTube search via yt-search (used for /play autocomplete, /search, and Spotify/Apple lazy matching).
+ * Fast Multi-Source Track Search (~250-500ms, ZERO Python/yt-dlp startup!):
+ * Combines 320kbps Studio Catalog JSON + pure-Node YouTube InnerTube JSON.
  */
 export async function searchTracks(query, limit = 8) {
   const clean = String(query || '').trim();
   if (!clean) return [];
 
-  try {
-    const res = await yts(clean);
-    const videos = (res?.videos || []).slice(0, limit);
-    if (videos.length > 0) {
-      return videos.map((v) =>
-        normalizeTrack({
-          title: v.title,
-          artist: v.author?.name || '',
-          durationSec: v.seconds || 0,
-          url: v.url,
-          resolvedUrl: v.url,
-          thumbnail: v.thumbnail || v.image || '',
-          source: 'youtube',
-          isLive: Boolean(v.seconds === 0),
-        })
-      );
-    }
-  } catch {
-    // Fallback to yt-dlp ytsearch below
+  const [studioRes, ytRes] = await Promise.allSettled([
+    searchStudioTracks(clean, Math.min(limit, 6), 2000),
+    searchYouTubeInnerTube(clean, Math.min(limit, 6), 2400),
+  ]);
+
+  const studio = studioRes.status === 'fulfilled' ? studioRes.value : [];
+  const yt = ytRes.status === 'fulfilled' ? ytRes.value : [];
+
+  const merged = [];
+  const seen = new Set();
+
+  for (const t of [...studio, ...yt]) {
+    const key = `${t.title.toLowerCase().slice(0, 32)}|${t.artist.toLowerCase().slice(0, 16)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(normalizeTrack(t));
+    if (merged.length >= limit) break;
   }
 
+  if (merged.length > 0) return merged;
+
+  // Final fallback: yt-search
   try {
-    const data = await runYtDlpJson([
-      '--flat-playlist',
-      '--dump-single-json',
-      `ytsearch${Math.min(limit, 5)}:${clean}`,
-    ]);
-    const entries = Array.isArray(data?.entries) ? data.entries : data ? [data] : [];
-    return entries
-      .filter((e) => e && (e.url || e.webpage_url || e.id))
-      .map((e) => {
-        const videoUrl = e.webpage_url || (e.id ? `https://www.youtube.com/watch?v=${e.id}` : e.url);
-        return normalizeTrack({
-          title: e.title || 'Unknown Track',
-          artist: e.uploader || e.channel || '',
-          durationSec: Number(e.duration || 0),
-          url: videoUrl,
-          resolvedUrl: videoUrl,
-          thumbnail: e.thumbnail || (e.id ? `https://i.ytimg.com/vi/${e.id}/hqdefault.jpg` : ''),
-          source: 'youtube',
-          isLive: Boolean(e.is_live),
-        });
-      });
+    const res = await yts(clean);
+    return (res?.videos || []).slice(0, limit).map((v) =>
+      normalizeTrack({
+        title: v.title,
+        artist: v.author?.name || '',
+        durationSec: v.seconds || 0,
+        url: v.url,
+        resolvedUrl: v.url,
+        thumbnail: v.thumbnail || v.image || '',
+        source: 'youtube',
+        isLive: Boolean(v.seconds === 0),
+      })
+    );
   } catch {
     return [];
   }
 }
 
 /**
- * Resolves a lazy track (e.g., Spotify / Apple Music / Deezer metadata track) into a playable YouTube URL.
+ * Resolves a lazy track (e.g., Spotify / Apple Music / Deezer) into a fast playable stream URL.
  */
 export async function resolvePlayableUrl(track) {
-  if (track.isDirect) return track.url;
+  if (track.directMediaUrl && isUrl(track.directMediaUrl)) return track.directMediaUrl;
+  if (track.isDirect && isUrl(track.url)) return track.url;
+
+  // Try fast pure-Node 320kbps Studio AAC / SoundCloud v2 first (~250ms!)
+  const fast = await resolveFastDirectStream(track);
+  if (fast?.url) {
+    track.directMediaUrl = fast.url;
+    return fast.url;
+  }
+
   if (track.resolvedUrl && isUrl(track.resolvedUrl)) return track.resolvedUrl;
   if (track.source === 'youtube' && isUrl(track.url)) {
     track.resolvedUrl = track.url;
@@ -98,12 +108,11 @@ export async function resolvePlayableUrl(track) {
     track.streamQuery ||
     `${track.artist ? `${track.artist} - ` : ''}${track.title} official audio`;
 
-  const candidates = await searchTracks(query, 5);
+  const candidates = await searchYouTubeInnerTube(query, 5, 2500);
   if (candidates.length === 0) {
     throw new Error(`Could not find a playable audio stream for "${track.title}".`);
   }
 
-  // Pick closest duration match if track.durationSec is known (avoids 1-hour loops or 15s shorts)
   let best = candidates[0];
   if (track.durationSec > 15) {
     let bestDiff = Infinity;
@@ -132,7 +141,8 @@ async function expandShortUrl(url) {
     const res = await fetch(url, {
       method: 'GET',
       redirect: 'follow',
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Noobify/1.0)' },
+      signal: AbortSignal.timeout(4000),
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Noobify/1.1)' },
     });
     return res.url || url;
   } catch {
@@ -141,13 +151,12 @@ async function expandShortUrl(url) {
 }
 
 async function resolveSpotifyFallbackEmbed(url) {
-  // Parse https://open.spotify.com/{type}/{id}
   const match = url.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|album|playlist|artist)\/([a-zA-Z0-9]+)/i);
   if (!match) return null;
   const [, type, id] = match;
 
-  // Try Spotify Embed page __NEXT_DATA__ JSON
   const embedRes = await fetch(`https://open.spotify.com/embed/${type}/${id}`, {
+    signal: AbortSignal.timeout(4500),
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
   });
   if (embedRes.ok) {
@@ -172,7 +181,7 @@ async function resolveSpotifyFallbackEmbed(url) {
                 artist,
                 durationSec: Math.round(Number(entity.duration || 0) / 1000),
                 url,
-                streamQuery: `${artist} - ${entity.name || entity.title} official audio`,
+                streamQuery: `${artist} - ${entity.name || entity.title}`,
                 thumbnail: cover,
                 source: 'spotify',
               }),
@@ -192,7 +201,7 @@ async function resolveSpotifyFallbackEmbed(url) {
                 artist,
                 durationSec: Math.round(Number(t.duration || 0) / 1000),
                 url: t.uri ? `https://open.spotify.com/track/${t.uri.split(':').pop()}` : url,
-                streamQuery: `${artist} - ${t.title} official audio`,
+                streamQuery: `${artist} - ${t.title}`,
                 thumbnail: cover,
                 source: 'spotify',
               });
@@ -203,8 +212,9 @@ async function resolveSpotifyFallbackEmbed(url) {
     }
   }
 
-  // Fallback to Spotify oEmbed for single tracks
-  const oembedRes = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`);
+  const oembedRes = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`, {
+    signal: AbortSignal.timeout(3500),
+  });
   if (oembedRes.ok) {
     const oembed = await oembedRes.json();
     return {
@@ -216,7 +226,7 @@ async function resolveSpotifyFallbackEmbed(url) {
           artist: '',
           durationSec: 0,
           url,
-          streamQuery: `${oembed.title} official audio`,
+          streamQuery: oembed.title || '',
           thumbnail: oembed.thumbnail_url || '',
           source: 'spotify',
         }),
@@ -237,7 +247,6 @@ async function resolveSpotifyUrl(rawUrl, requestedBy) {
     if (type && id) url = `https://open.spotify.com/${type}/${id}`;
   }
 
-  // Primary: spotify-url-info (zero API key)
   try {
     const data = await spotify.getData(url);
     const type = data?.type;
@@ -261,7 +270,7 @@ async function resolveSpotifyUrl(rawUrl, requestedBy) {
               artist,
               durationSec: Math.round(Number(data.duration || data.duration_ms || 0) / 1000),
               url,
-              streamQuery: `${artist} - ${data.name || data.title} official audio`,
+              streamQuery: `${artist} - ${data.name || data.title}`,
               thumbnail: cover,
               source: 'spotify',
             },
@@ -289,7 +298,7 @@ async function resolveSpotifyUrl(rawUrl, requestedBy) {
               artist,
               durationSec: Math.round(Number(t.duration || t.duration_ms || 0) / 1000),
               url: trackId ? `https://open.spotify.com/track/${trackId}` : url,
-              streamQuery: `${artist} - ${t.name || t.title} official audio`,
+              streamQuery: `${artist} - ${t.name || t.title}`,
               thumbnail: t.coverArt?.sources?.[0]?.url || cover,
               source: 'spotify',
             },
@@ -312,7 +321,7 @@ async function resolveSpotifyUrl(rawUrl, requestedBy) {
 }
 
 // ============================================================================
-// DEEZER RESOLVER (Free Public API, Zero Auth!)
+// DEEZER & APPLE MUSIC RESOLVERS (100% Free, Zero Auth!)
 // ============================================================================
 
 async function resolveDeezerUrl(rawUrl, requestedBy) {
@@ -324,7 +333,7 @@ async function resolveDeezerUrl(rawUrl, requestedBy) {
   if (!match) throw new Error('Unsupported Deezer URL format.');
   const [, type, id] = match;
 
-  const res = await fetch(`https://api.deezer.com/${type}/${id}`);
+  const res = await fetch(`https://api.deezer.com/${type}/${id}`, { signal: AbortSignal.timeout(4000) });
   if (!res.ok) throw new Error(`Deezer API error (${res.status}).`);
   const data = await res.json();
   if (data.error) throw new Error(data.error.message || 'Deezer item not found.');
@@ -343,7 +352,7 @@ async function resolveDeezerUrl(rawUrl, requestedBy) {
             artist,
             durationSec: Number(data.duration || 0),
             url: data.link || url,
-            streamQuery: `${artist} - ${data.title} official audio`,
+            streamQuery: `${artist} - ${data.title}`,
             thumbnail: data.album?.cover_big || '',
             source: 'deezer',
           },
@@ -368,7 +377,7 @@ async function resolveDeezerUrl(rawUrl, requestedBy) {
           artist,
           durationSec: Number(t.duration || 0),
           url: t.link || url,
-          streamQuery: `${artist} - ${t.title} official audio`,
+          streamQuery: `${artist} - ${t.title}`,
           thumbnail: t.album?.cover_big || cover,
           source: 'deezer',
         },
@@ -378,10 +387,6 @@ async function resolveDeezerUrl(rawUrl, requestedBy) {
   };
 }
 
-// ============================================================================
-// APPLE MUSIC RESOLVER (Free iTunes Lookup + Public Page Metadata)
-// ============================================================================
-
 async function resolveAppleMusicUrl(rawUrl, requestedBy) {
   const url = new URL(rawUrl);
   const trackParam = url.searchParams.get('i');
@@ -389,7 +394,9 @@ async function resolveAppleMusicUrl(rawUrl, requestedBy) {
   const lookupId = trackParam || numericIdMatch?.[1];
 
   if (lookupId) {
-    const res = await fetch(`https://itunes.apple.com/lookup?id=${lookupId}&entity=song`);
+    const res = await fetch(`https://itunes.apple.com/lookup?id=${lookupId}&entity=song`, {
+      signal: AbortSignal.timeout(4000),
+    });
     if (res.ok) {
       const json = await res.json();
       const songs = (json.results || []).filter((r) => r.wrapperType === 'track');
@@ -407,7 +414,7 @@ async function resolveAppleMusicUrl(rawUrl, requestedBy) {
                 artist: s.artistName || '',
                 durationSec: Math.round(Number(s.trackTimeMillis || 0) / 1000),
                 url: s.trackViewUrl || rawUrl,
-                streamQuery: `${s.artistName || ''} - ${s.trackName} official audio`,
+                streamQuery: `${s.artistName || ''} - ${s.trackName}`,
                 thumbnail: (s.artworkUrl100 || '').replace('100x100', '600x600'),
                 source: 'apple',
               },
@@ -419,9 +426,9 @@ async function resolveAppleMusicUrl(rawUrl, requestedBy) {
     }
   }
 
-  // Fallback for Apple Music playlists via public HTML og:title / JSON-LD
   const htmlRes = await fetch(rawUrl, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Noobify/1.0)' },
+    signal: AbortSignal.timeout(4500),
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Noobify/1.1)' },
   });
   if (htmlRes.ok) {
     const html = await htmlRes.text();
@@ -444,7 +451,7 @@ async function resolveAppleMusicUrl(rawUrl, requestedBy) {
                   artist,
                   durationSec: 0,
                   url: t.url || rawUrl,
-                  streamQuery: `${artist} - ${t.name} official audio`,
+                  streamQuery: `${artist} - ${t.name}`,
                   thumbnail: parsed.image || '',
                   source: 'apple',
                 },
@@ -463,7 +470,7 @@ async function resolveAppleMusicUrl(rawUrl, requestedBy) {
 }
 
 // ============================================================================
-// YOUTUBE / YOUTUBE MIX / SOUNDCLOUD / BANDCAMP / 1800+ SITES RESOLVER
+// YOUTUBE / YOUTUBE MIX (FAST INNERTUBE JSON!) / SOUNDCLOUD / 1800+ SITES
 // ============================================================================
 
 function detectSourceFromUrl(url) {
@@ -492,55 +499,133 @@ function extractYouTubeVideoId(url) {
   }
 }
 
+async function resolveYouTubeMixInnerTube(videoId, playlistId, requestedBy, limit = 50) {
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
+      method: 'POST',
+      signal: AbortSignal.timeout(4500),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        videoId: videoId || undefined,
+        playlistId,
+        context: { client: { clientName: 'WEB', clientVersion: '2.20261201.00.00', hl: 'en', gl: 'US' } },
+      }),
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const pl = json?.contents?.twoColumnWatchNextResults?.playlist?.playlist;
+    const contents = pl?.contents || [];
+    if (contents.length === 0) return null;
+
+    const tracks = [];
+    for (const item of contents.slice(0, limit)) {
+      const r = item?.playlistPanelVideoRenderer;
+      if (!r?.videoId) continue;
+      const title = r.title?.simpleText || r.title?.runs?.map((x) => x.text).join('') || 'Unknown Track';
+      const artist = r.shortBylineText?.runs?.map((x) => x.text).join('') || '';
+      const durText = r.lengthText?.simpleText || '';
+      let durationSec = 0;
+      if (durText.includes(':')) {
+        const parts = durText.split(':').map(Number);
+        if (parts.length === 2) durationSec = parts[0] * 60 + parts[1];
+        else if (parts.length === 3) durationSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+      }
+      const thumbs = r.thumbnail?.thumbnails || [];
+      const thumbnail = thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`;
+      tracks.push(
+        normalizeTrack(
+          {
+            title,
+            artist,
+            durationSec,
+            url: `https://www.youtube.com/watch?v=${r.videoId}`,
+            resolvedUrl: `https://www.youtube.com/watch?v=${r.videoId}`,
+            streamQuery: `${artist ? `${artist} - ` : ''}${title}`,
+            thumbnail,
+            source: 'youtube',
+          },
+          requestedBy
+        )
+      );
+    }
+
+    if (tracks.length === 0) return null;
+    return {
+      isPlaylist: tracks.length > 1,
+      playlistName: pl.title || 'YouTube Mix',
+      source: 'youtube',
+      coverUrl: tracks[0].thumbnail || '',
+      tracks,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function resolveYouTubeOrYtDlpUrl(rawUrl, requestedBy, options = {}) {
   const source = detectSourceFromUrl(rawUrl);
   const parsedUrl = new URL(rawUrl);
-  const hasListParam = parsedUrl.searchParams.has('list') || parsedUrl.pathname.includes('/playlist');
+  const listParam = parsedUrl.searchParams.get('list');
+  const hasListParam = Boolean(listParam) || parsedUrl.pathname.includes('/playlist');
   const maxPlaylistItems = options.maxPlaylistItems || 60;
 
-  // Fast path: Single YouTube video (no playlist/mix param, or preferSingle=true)
+  // Ultra-fast path 1: YouTube Mix (list=RD...) via pure-Node InnerTube JSON (~1s!)
+  if (source === 'youtube' && listParam && listParam.startsWith('RD') && !options.preferSingle) {
+    const vid = extractYouTubeVideoId(rawUrl);
+    const mix = await resolveYouTubeMixInnerTube(vid, listParam, requestedBy, maxPlaylistItems);
+    if (mix) return mix;
+  }
+
+  // Ultra-fast path 2: Single YouTube Video via oEmbed (~120ms!) + fast fallback
   if (source === 'youtube' && (!hasListParam || options.preferSingle)) {
     const videoId = extractYouTubeVideoId(rawUrl);
     if (videoId) {
+      const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
       try {
-        const info = await yts({ videoId });
-        if (info && info.title) {
-          return {
-            isPlaylist: false,
-            playlistName: null,
-            source: 'youtube',
-            coverUrl: info.thumbnail || info.image || '',
-            tracks: [
-              normalizeTrack(
-                {
-                  title: info.title,
-                  artist: info.author?.name || '',
-                  durationSec: info.seconds || 0,
-                  url: info.url || `https://www.youtube.com/watch?v=${videoId}`,
-                  resolvedUrl: info.url || `https://www.youtube.com/watch?v=${videoId}`,
-                  thumbnail: info.thumbnail || info.image || '',
-                  source: 'youtube',
-                  isLive: info.seconds === 0,
-                },
-                requestedBy
-              ),
-            ],
-          };
+        const oembed = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+          { signal: AbortSignal.timeout(2000) }
+        );
+        if (oembed.ok) {
+          const meta = await oembed.json();
+          if (meta?.title) {
+            return {
+              isPlaylist: false,
+              playlistName: null,
+              source: 'youtube',
+              coverUrl: meta.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+              tracks: [
+                normalizeTrack(
+                  {
+                    title: meta.title,
+                    artist: meta.author_name || '',
+                    durationSec: 0,
+                    url: canonicalUrl,
+                    resolvedUrl: canonicalUrl,
+                    streamQuery: `${meta.author_name || ''} - ${meta.title}`,
+                    thumbnail: meta.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+                    source: 'youtube',
+                  },
+                  requestedBy
+                ),
+              ],
+            };
+          }
         }
       } catch {
-        // Fallback to yt-dlp below
+        // fallback below
       }
     }
   }
 
-  // Full yt-dlp extraction (handles YouTube Mix RD..., YT Playlists, SoundCloud Sets, Bandcamp, TikTok, Twitch, etc.)
+  // General yt-dlp extraction (YT Playlists PL..., SoundCloud Sets, Bandcamp, TikTok, Twitch, etc.)
   const args = ['--flat-playlist', '--dump-single-json', '--playlist-end', String(maxPlaylistItems)];
   if (options.preferSingle) {
     args.push('--no-playlist');
   }
   args.push(rawUrl);
 
-  const data = await runYtDlpJson(args, 50000);
+  const data = await runYtDlpJson(args, 45000);
 
   if (Array.isArray(data?.entries) && data.entries.length > 0) {
     const tracks = data.entries
@@ -566,6 +651,7 @@ async function resolveYouTubeOrYtDlpUrl(rawUrl, requestedBy, options = {}) {
             durationSec: Number(e.duration || 0),
             url: entryUrl,
             resolvedUrl: entryUrl,
+            streamQuery: `${e.uploader || e.channel || ''} - ${e.title || ''}`,
             thumbnail: thumb,
             source,
             isLive: Boolean(e.is_live),
@@ -587,7 +673,6 @@ async function resolveYouTubeOrYtDlpUrl(rawUrl, requestedBy, options = {}) {
     };
   }
 
-  // Single media entry from yt-dlp
   const singleUrl = data.webpage_url || rawUrl;
   return {
     isPlaylist: false,
@@ -613,14 +698,29 @@ async function resolveYouTubeOrYtDlpUrl(rawUrl, requestedBy, options = {}) {
 }
 
 /**
- * Master entry point: resolves ANY link (YouTube, YT Mix, Spotify, Apple Music, Deezer,
- * SoundCloud, Bandcamp, Twitch, TikTok, Direct Audio) OR ANY plain word / search query!
+ * Master entry point: resolves ANY link OR ANY word in <300ms for studio songs!
  */
 export async function resolveQuery(input, requestedBy = null, options = {}) {
   const query = String(input || '').trim();
   if (!query) throw new Error('Please provide a song name, search phrase, or link.');
 
-  // 1. Built-in Radio shortcut (e.g. "radio:lofi")
+  // 0. Instant 0ms cache hit from /play autocomplete selection (`fast:<id>`)
+  if (query.startsWith('fast:')) {
+    const id = query.slice('fast:'.length).trim();
+    const cached = getCachedFastTrack(id);
+    if (cached) {
+      const track = normalizeTrack(cached, requestedBy);
+      return {
+        isPlaylist: false,
+        playlistName: null,
+        source: track.source,
+        coverUrl: track.thumbnail,
+        tracks: [track],
+      };
+    }
+  }
+
+  // 1. Built-in Radio shortcut (`radio:lofi`, etc.)
   if (query.startsWith('radio:')) {
     const id = query.slice(6).trim().toLowerCase();
     const station = RADIO_MAP[id] || RADIO_STATIONS[0];
@@ -637,6 +737,7 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
             durationSec: 0,
             url: station.url,
             resolvedUrl: station.url,
+            directMediaUrl: station.url,
             streamQuery: station.fallbackQuery,
             thumbnail: station.thumbnail,
             source: 'radio',
@@ -654,7 +755,7 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
     return resolveSpotifyUrl(query, requestedBy);
   }
 
-  // 3. Direct Audio URL / Discord Attachment / Icecast stream
+  // 3. Direct Audio URL / Deezer / Apple Music / YouTube / SoundCloud / 1800+ Sites
   if (isUrl(query)) {
     const lower = query.toLowerCase();
 
@@ -683,6 +784,7 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
               durationSec: 0,
               url: query,
               resolvedUrl: query,
+              directMediaUrl: query,
               source: 'direct',
               isDirect: true,
             },
@@ -695,7 +797,19 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
     return resolveYouTubeOrYtDlpUrl(query, requestedBy, options);
   }
 
-  // 4. Plain word / search phrase
+  // 4. Plain word / song name -> Ultra-fast Studio 320kbps JSON (~250ms) -> YouTube InnerTube JSON (~500ms)
+  const studio = await searchStudioTracks(query, 1, 1800);
+  if (studio.length > 0) {
+    const top = normalizeTrack(studio[0], requestedBy);
+    return {
+      isPlaylist: false,
+      playlistName: null,
+      source: top.source,
+      coverUrl: top.thumbnail,
+      tracks: [top],
+    };
+  }
+
   const results = await searchTracks(query, 1);
   if (results.length === 0) {
     throw new Error(`No results found for "${query}".`);
@@ -704,29 +818,31 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
   return {
     isPlaylist: false,
     playlistName: null,
-    source: 'youtube',
+    source: top.source,
     coverUrl: top.thumbnail,
     tracks: [top],
   };
 }
 
 /**
- * Fetches related tracks for Autoplay using YouTube's RD<videoId> radio mix.
+ * Fetches related tracks for Autoplay via pure-Node YouTube Mix InnerTube JSON (or fast search).
  */
 export async function fetchRelatedTracks(currentTrack, excludeUrls = new Set()) {
   try {
     const videoUrl = currentTrack.resolvedUrl || currentTrack.url;
     const videoId = extractYouTubeVideoId(videoUrl);
-    if (!videoId) {
-      // Fallback: search similar by artist
-      const searchSeed = currentTrack.artist || currentTrack.title;
-      const results = await searchTracks(`${searchSeed} mix`, 8);
-      return results.filter((t) => !excludeUrls.has(t.url));
+    if (videoId) {
+      const mix = await resolveYouTubeMixInnerTube(videoId, `RD${videoId}`, { id: 'autoplay', tag: 'Noobify Autoplay' }, 12);
+      if (mix?.tracks?.length) {
+        return mix.tracks.filter((t) => t.url !== videoUrl && !excludeUrls.has(t.url));
+      }
     }
 
-    const mixUrl = `https://www.youtube.com/watch?v=${videoId}&list=RD${videoId}`;
-    const resolved = await resolveYouTubeOrYtDlpUrl(mixUrl, { id: 'autoplay', tag: 'Noobify Autoplay' }, { maxPlaylistItems: 12 });
-    return resolved.tracks.filter((t) => t.url !== videoUrl && !excludeUrls.has(t.url));
+    const searchSeed = currentTrack.artist || currentTrack.title;
+    const results = await searchTracks(`${searchSeed}`, 8);
+    return results
+      .filter((t) => t.title.toLowerCase() !== currentTrack.title.toLowerCase() && !excludeUrls.has(t.url))
+      .map((t) => ({ ...t, requestedBy: { id: 'autoplay', tag: 'Noobify Autoplay' } }));
   } catch {
     return [];
   }

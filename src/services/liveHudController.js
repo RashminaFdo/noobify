@@ -10,18 +10,20 @@ import { formatDuration, formatTimestampMs, truncate } from '../utils/time.js';
 
 /**
  * Unified Single-Interface Live HUD Controller:
- *  - Maintains strictly AT MOST ONE player HUD message inside the Voice Channel's built-in chat
- *    AND AT MOST ONE player HUD message in the command text channel (if distinct from VC & #noobify-requests).
- *  - Constantly ticks every 10 seconds to update the live progress bar, timestamps, filter, volume,
- *    Up Next, and buttons IN-PLACE with ZERO image flicker!
- *  - Deletes the old HUD message whenever moving to a new channel or pulling to the bottom via /nowplaying.
- *  - Also updates the Discord Voice Channel Sidebar Status (`PUT /channels/:id/voice-status`).
+ *  - Maintains strictly AT MOST ONE live player HUD in the Voice Channel's built-in chat
+ *    AND AT MOST ONE in the command text channel (if distinct from VC & #noobify-requests).
+ *  - Two-Phase Instant Render:
+ *      Phase 1 (<100ms): Immediately shows/updates the live embed + compact 2-row buttons!
+ *      Phase 2 (background): Renders the Cyber-Neon @resvg PNG card without blocking audio
+ *      and upgrades the exact same message in-place!
+ *  - NEVER deletes the HUD into thin air when a song finishes — keeps a clean Standby card
+ *    with Replay & 24/7 buttons until Noobify actually disconnects from voice!
  */
 export class LiveHudController {
   constructor(player) {
     this.player = player;
-    this.vcSlot = { channelId: null, message: null, trackKey: null };
-    this.textSlot = { channelId: null, message: null, trackKey: null };
+    this.vcSlot = { channelId: null, message: null, trackKey: null, hasCard: false };
+    this.textSlot = { channelId: null, message: null, trackKey: null, hasCard: false };
     this.ticker = null;
     this.isUpdating = false;
     this.pendingRefresh = false;
@@ -29,6 +31,7 @@ export class LiveHudController {
     this.lastVoiceStatusText = '';
     this.cachedCardKey = null;
     this.cachedCardBuffer = null;
+    this.cardRenderInFlight = null;
   }
 
   startTicker() {
@@ -57,6 +60,7 @@ export class LiveHudController {
       return this.cachedCardBuffer;
     }
     const p = this.player;
+    if (!p.current) return null;
     const png = await generateNowPlayingCard({
       track: p.current,
       currentMs: p.getCurrentPlaybackMs(),
@@ -73,11 +77,43 @@ export class LiveHudController {
     return png;
   }
 
+  scheduleBackgroundCardUpgrade(trackKey) {
+    if (this.cardRenderInFlight === trackKey) return;
+    this.cardRenderInFlight = trackKey;
+
+    setTimeout(async () => {
+      try {
+        if (this.getTrackKey() !== trackKey) return;
+        const pngBuffer = await this.getCardBuffer(trackKey, false);
+        if (!pngBuffer || this.getTrackKey() !== trackKey) return;
+
+        for (const slot of [this.vcSlot, this.textSlot]) {
+          if (!slot.message || slot.trackKey !== trackKey || slot.hasCard) continue;
+          const attachment = new AttachmentBuilder(pngBuffer, { name: 'noobify-nowplaying.png' });
+          const { embeds, components } = buildNowPlayingEmbedAndComponents(this.player, {
+            useAttachedCard: true,
+          });
+          await slot.message
+            .edit({ embeds, files: [attachment], attachments: [], components })
+            .then(() => {
+              slot.hasCard = true;
+            })
+            .catch(() => {});
+        }
+      } finally {
+        if (this.cardRenderInFlight === trackKey) {
+          this.cardRenderInFlight = null;
+        }
+      }
+    }, 350);
+  }
+
   async deleteSlotMessage(slot) {
     if (slot.message) {
       await slot.message.delete().catch(() => {});
       slot.message = null;
       slot.trackKey = null;
+      slot.hasCard = false;
     }
   }
 
@@ -88,7 +124,6 @@ export class LiveHudController {
       return;
     }
 
-    // If channel changed (e.g. bot moved to another Voice Channel), delete old HUD first!
     if (slot.channelId && slot.channelId !== targetChannelId) {
       await this.deleteSlotMessage(slot);
     }
@@ -97,65 +132,74 @@ export class LiveHudController {
     const channel = await this.player.client.channels.fetch(targetChannelId).catch(() => null);
     if (!channel || !channel.isTextBased()) return;
 
-    // If nothing is currently playing: update to standby in 24/7 mode, or delete cleanly
+    // When idle/finished while still in voice: NEVER vanish! Update in-place to Standby HUD.
     if (!this.player.current) {
-      if (this.player.mode247 && slot.message) {
+      if (slot.message) {
         await slot.message.edit(buildStandbyHudPayload(this.player)).catch(() => {
           slot.message = null;
         });
-      } else {
-        await this.deleteSlotMessage(slot);
+        slot.trackKey = null;
+        slot.hasCard = false;
       }
       return;
     }
 
     const trackKey = this.getTrackKey();
-    const needsNewImage = forceCard || !slot.message || slot.trackKey !== trackKey || moveToBottom;
+    const isNewTrack = slot.trackKey !== trackKey;
+    const hasCachedPng = this.cachedCardKey === trackKey && Boolean(this.cachedCardBuffer);
 
-    let payload;
-    if (needsNewImage) {
-      const pngBuffer = await this.getCardBuffer(trackKey, forceCard);
-      const attachment = new AttachmentBuilder(pngBuffer, { name: 'noobify-nowplaying.png' });
-      const { embeds, components } = buildNowPlayingEmbedAndComponents(this.player);
-      payload = { embeds, files: [attachment], attachments: [], components };
-    } else {
-      // Flicker-free in-place edit: keeps existing attached PNG while updating progress bar & controls!
-      payload = buildNowPlayingEmbedAndComponents(this.player);
-    }
-
-    // Pull to bottom of chat (e.g. /nowplaying): delete old HUD first so ONLY ONE exists!
     if (moveToBottom && slot.message) {
       await this.deleteSlotMessage(slot);
+    }
+
+    // Build instant payload:
+    // - If PNG is already cached and (new track or forced or new message): attach it right away
+    // - If PNG is NOT cached yet: post/edit instant thumbnail embed (<100ms!) & upgrade in background!
+    let payload;
+    let willHaveCard = slot.hasCard && !isNewTrack && !moveToBottom;
+
+    if (hasCachedPng && (isNewTrack || forceCard || !slot.message || !slot.hasCard)) {
+      const attachment = new AttachmentBuilder(this.cachedCardBuffer, { name: 'noobify-nowplaying.png' });
+      const { embeds, components } = buildNowPlayingEmbedAndComponents(this.player, {
+        useAttachedCard: true,
+      });
+      payload = { embeds, files: [attachment], attachments: [], components };
+      willHaveCard = true;
+    } else if (willHaveCard && slot.message) {
+      // Routine 10s progress tick or filter/volume change: flicker-free edit keeping attached PNG!
+      payload = buildNowPlayingEmbedAndComponents(this.player, { useAttachedCard: true });
+    } else {
+      // Phase 1 Instant HUD (no blocking SVG render!)
+      const { embeds, components } = buildNowPlayingEmbedAndComponents(this.player, {
+        useAttachedCard: false,
+      });
+      payload = { embeds, attachments: [], components };
+      willHaveCard = false;
     }
 
     if (slot.message) {
       try {
         await slot.message.edit(payload);
         slot.trackKey = trackKey;
+        slot.hasCard = willHaveCard;
+        if (!willHaveCard) this.scheduleBackgroundCardUpgrade(trackKey);
         return;
       } catch {
-        // Message was manually deleted by a user -> recreate cleanly below
         slot.message = null;
+        slot.hasCard = false;
       }
     }
 
     try {
-      // Always include PNG attachment when creating a brand-new message
-      if (!payload.files) {
-        const pngBuffer = await this.getCardBuffer(trackKey, false);
-        const attachment = new AttachmentBuilder(pngBuffer, { name: 'noobify-nowplaying.png' });
-        payload = { ...payload, files: [attachment], attachments: [] };
-      }
       slot.message = await channel.send(payload);
       slot.trackKey = trackKey;
+      slot.hasCard = willHaveCard;
+      if (!willHaveCard) this.scheduleBackgroundCardUpgrade(trackKey);
     } catch {
-      // Missing SendMessages / EmbedLinks permissions in this channel — silently skip
+      // Missing SendMessages / EmbedLinks permissions — silently ignore
     }
   }
 
-  /**
-   * Updates Discord's native Voice Channel Sidebar Status (`🎵 Song — Artist [01:23 / 03:45]`).
-   */
   async syncVoiceChannelStatus(force = false) {
     const vcId = this.player.voiceChannelId;
     if (!vcId || !this.player.client?.rest) return;
@@ -187,7 +231,7 @@ export class LiveHudController {
         body: { status: statusText },
       });
     } catch {
-      // Bot may not have SetVoiceChannelStatus permission — ignore cleanly
+      // Ignore if bot lacks SetVoiceChannelStatus
     }
   }
 
@@ -203,7 +247,6 @@ export class LiveHudController {
       const vcId = this.player.voiceChannelId;
       const reqChannelId = settings.request_channel_id;
 
-      // Surface 1: Always update the live HUD inside the Voice Channel's built-in chat!
       if (vcId) {
         await this.syncSlot(this.vcSlot, vcId, {
           forceCard,
@@ -211,7 +254,6 @@ export class LiveHudController {
         });
       }
 
-      // Surface 2: Update the command text channel ONLY if distinct from VC chat and #noobify-requests
       const textId =
         this.player.textChannelId &&
         this.player.textChannelId !== vcId &&
@@ -229,7 +271,6 @@ export class LiveHudController {
         await this.deleteSlotMessage(this.textSlot);
       }
 
-      // Surface 3: Native Discord Voice Channel Sidebar Status
       await this.syncVoiceChannelStatus(forceVoiceStatus);
 
       if (this.player.current) {

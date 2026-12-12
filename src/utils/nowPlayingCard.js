@@ -31,7 +31,7 @@ async function fetchImageDataUri(url) {
   if (!url) return null;
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
+    const timeout = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
     if (!res.ok) return null;
@@ -184,7 +184,7 @@ export async function generateNowPlayingCard({
   `;
 
   const resvg = new Resvg(svg, {
-    fitTo: { mode: 'width', value: 960 },
+    fitTo: { mode: 'width', value: 760 },
     font: {
       fontFiles: EXISTING_FONT_FILES,
       loadSystemFonts: true,

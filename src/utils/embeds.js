@@ -36,10 +36,10 @@ export function buildPlayerControlRows(player) {
   const paused = player.isPaused();
   const loopLabel =
     player.loopMode === 'track'
-      ? 'Loop: Track'
+      ? 'Loop: 1'
       : player.loopMode === 'queue'
-        ? 'Loop: Queue'
-        : 'Loop: Off';
+        ? 'Loop: All'
+        : 'Loop';
 
   const row1 = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -71,13 +71,12 @@ export function buildPlayerControlRows(player) {
     new ButtonBuilder()
       .setCustomId('player:shuffle')
       .setEmoji('🔀')
-      .setLabel('Shuffle')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(player.queue.length < 2),
     new ButtonBuilder()
       .setCustomId('player:lyrics')
       .setEmoji('🎤')
-      .setLabel('Live Lyrics')
+      .setLabel('Lyrics')
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('player:filters')
@@ -87,12 +86,12 @@ export function buildPlayerControlRows(player) {
     new ButtonBuilder()
       .setCustomId('player:save')
       .setEmoji('➕')
-      .setLabel('Save to Playlist')
+      .setLabel('Save')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId('player:247')
       .setEmoji('🌙')
-      .setLabel(player.mode247 ? '24/7: ON' : '24/7: OFF')
+      .setLabel(player.mode247 ? '24/7 ON' : '24/7')
       .setStyle(player.mode247 ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
 
@@ -100,10 +99,10 @@ export function buildPlayerControlRows(player) {
 }
 
 /**
- * Builds just the Embed + 2-row Buttons (no PNG re-upload!) so 10-second live ticks
- * and filter/volume/pause edits update the existing HUD message in-place with ZERO image flicker!
+ * Builds the Live Embed + compact 2-row Buttons.
+ * useAttachedCard=false gives an instant <100ms Phase-1 thumbnail embed before the PNG card upgrades in-place!
  */
-export function buildNowPlayingEmbedAndComponents(player) {
+export function buildNowPlayingEmbedAndComponents(player, { useAttachedCard = true } = {}) {
   const track = player.current;
   if (!track) {
     return buildStandbyHudPayload(player);
@@ -131,10 +130,15 @@ export function buildNowPlayingEmbedAndComponents(player) {
         `🎛️ Filter: **${filterInfo.emoji} ${filterInfo.label}**  •  🔊 Vol: **${player.volume}%**  •  🌙 24/7: **${player.mode247 ? 'ON' : 'OFF'}**\n` +
         `📜 Up Next: ${upNextText}`
     )
-    .setImage('attachment://noobify-nowplaying.png')
     .setFooter({
       text: `Requested by ${track.requestedBy?.tag || 'Noobverse Member'} • Live HUD updates automatically • Noobverse`,
     });
+
+  if (useAttachedCard) {
+    embed.setImage('attachment://noobify-nowplaying.png');
+  } else if (track.thumbnail) {
+    embed.setThumbnail(track.thumbnail);
+  }
 
   return {
     embeds: [embed],
@@ -143,19 +147,35 @@ export function buildNowPlayingEmbedAndComponents(player) {
 }
 
 export function buildStandbyHudPayload(player) {
+  const lastTrack = player.history?.[0];
   const embed = new EmbedBuilder()
     .setColor(BRAND.COLORS.DARK)
-    .setTitle(player.mode247 ? '🌙 Noobify 24/7 Standby' : '🎧 Noobify Idle')
+    .setTitle(player.mode247 ? '🌙 Noobify 24/7 Standby' : '🎧 Noobify Ready — Queue Finished')
     .setDescription(
-      player.mode247
-        ? 'Queue finished — staying connected in voice because **24/7 Mode is ON**.\nRun `/play <song or link>`, `/playlist play`, or `/radio` anytime!'
-        : 'Queue finished! Run `/play <song or link>` or `/radio` to start another session.'
+      (lastTrack ? `Last played: **${truncate(lastTrack.title, 56)}**\n\n` : '') +
+        (player.mode247
+          ? 'Staying connected in voice because **24/7 Mode is ON**.\nRun `/play <song or link>`, `/playlist play`, or `/radio` anytime!'
+          : 'Run `/play <song or link>`, `/playlist play`, or `/radio` to keep the music going!')
     )
     .setFooter({ text: 'Noobify • Noobverse Music (100% Free Forever)' });
 
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('player:prev')
+      .setEmoji('🔄')
+      .setLabel('Replay Last')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(!lastTrack),
+    new ButtonBuilder()
+      .setCustomId('player:247')
+      .setEmoji('🌙')
+      .setLabel(player.mode247 ? '24/7 ON' : '24/7')
+      .setStyle(player.mode247 ? ButtonStyle.Success : ButtonStyle.Secondary)
+  );
+
   return {
     embeds: [embed],
-    components: [],
+    components: [row],
     attachments: [],
     files: [],
   };

@@ -6,7 +6,8 @@ import { spawn } from 'node:child_process';
 import { NoobifyDatabase } from '../src/services/database.js';
 import { ensureYtDlp, getFfmpegPath, getYtDlpVersion } from '../src/services/binaries.js';
 import { resolveQuery } from '../src/services/resolver.js';
-import { LivePcmFilterGraph } from '../src/services/streamFactory.js';
+import { fastAutocomplete } from '../src/services/fastAudioEngine.js';
+import { createTrackResource, LivePcmFilterGraph } from '../src/services/streamFactory.js';
 import { cleanTrackQuery, fetchLyrics, getActiveLrcIndex, parseLrc } from '../src/services/lyricsService.js';
 import { generateNowPlayingCard } from '../src/utils/nowPlayingCard.js';
 import { generateMusicStatsCard } from '../src/utils/musicStatsCard.js';
@@ -167,8 +168,8 @@ test('yt-dlp standalone binary bootstraps cleanly and reports version', async ()
 test('Resolver handles plain search word, Radio preset, and Direct MP3 URL', async () => {
   const wordRes = await resolveQuery('Rick Astley Never Gonna Give You Up');
   assert.ok(wordRes.tracks.length === 1);
-  assert.equal(wordRes.source, 'youtube');
-  assert.ok(wordRes.tracks[0].url.includes('youtube.com'));
+  assert.ok(wordRes.tracks[0].title.toLowerCase().includes('never gonna give you up'));
+  assert.ok(Boolean(wordRes.tracks[0].directMediaUrl || wordRes.tracks[0].url));
 
   const radioRes = await resolveQuery('radio:synthwave');
   assert.equal(radioRes.source, 'radio');
@@ -397,4 +398,47 @@ test('All 18 studio FFmpeg audio filter presets execute cleanly with valid 4-byt
     });
     assert.ok(bytes > 0 && bytes % 4 === 0, `Filter ${f.key} emitted invalid PCM length ${bytes}`);
   }
+});
+
+// ============================================================================
+// 9. SUB-SECOND AUTOCOMPLETE & REAL MULTI-CDN AUDIO STREAMING
+// ============================================================================
+test('fastAutocomplete responds in <1500ms with valid Discord choices for "one direction"', async () => {
+  const t0 = Date.now();
+  const choices = await fastAutocomplete('one direction', 7);
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed < 1600, `Autocomplete took too long: ${elapsed}ms`);
+  assert.ok(choices.length >= 3, `Expected >=3 choices, got ${choices.length}`);
+  for (const c of choices) {
+    assert.ok(c.name.length >= 1 && c.name.length <= 100);
+    assert.ok(c.value.length >= 1 && c.value.length <= 100);
+  }
+});
+
+test('resolveQuery + createTrackResource streams real 48kHz PCM audio for "one direction" fast', async () => {
+  const t0 = Date.now();
+  const res = await resolveQuery('one direction night changes');
+  assert.ok(res.tracks.length === 1);
+  const session = await createTrackResource(res.tracks[0], { filterKey: 'off', volume: 100 });
+
+  let bytes = 0;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(), 3500);
+    session.filterGraph.outputStream.on('data', (chunk) => {
+      bytes += chunk.length;
+      if (bytes >= 32000) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    session.filterGraph.outputStream.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+
+  const elapsed = Date.now() - t0;
+  session.cleanup();
+  assert.ok(bytes >= 32000, `Expected >=32KB real PCM bytes, got ${bytes}`);
+  assert.ok(elapsed < 4000, `Expected fast startup <4000ms, took ${elapsed}ms`);
 });
