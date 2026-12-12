@@ -1,3 +1,4 @@
+import { MessageFlags } from 'discord.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
 import { buildErrorEmbed, buildSuccessEmbed } from '../utils/embeds.js';
@@ -6,7 +7,7 @@ export async function handleModalInteraction(interaction) {
   if (interaction.customId === 'modal:create_playlist_current') {
     const player = playerManager.get(interaction.guildId);
     if (!player?.current) {
-      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now.')], flags: MessageFlags.Ephemeral });
     }
 
     const name = interaction.fields.getTextInputValue('playlist_name').trim();
@@ -31,10 +32,10 @@ export async function handleModalInteraction(interaction) {
             `💿 Created ${visibility === 'private' ? '🔒 **Private**' : '🌐 **Public**'} playlist **${pl.name}** and added **${player.current.title}**!`
           ),
         ],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     } catch (err) {
-      return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
     }
   }
 }

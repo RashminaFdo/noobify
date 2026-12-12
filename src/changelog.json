@@ -1,12 +1,15 @@
 {
-  "version": "1.0.0",
-  "title": "Noobify Launch — 100% Free Premium Music Bot for Noobverse!",
+  "version": "1.1.0",
+  "title": "Seamless Live Audio Filters, Real-Time Voice Chat HUD & 24/7 Oracle Cloud Always-On Hosting!",
   "features": [
-    "Play from ANY link or word: YouTube, YouTube Mixes (RD...), Spotify Tracks & Playlists (zero API keys!), Apple Music, Deezer, SoundCloud, Bandcamp, Twitch, Direct MP3s, & 10 Free 24/7 Radio Stations",
-    "Public & Private Playlists with custom renaming, YouTube Mix / Spotify importing, collaborative community playlists, and 1-click Save Currently Playing Song button",
-    "Free 24/7 Always-In-Voice mode with auto-rejoin on restart and optional background fallback playlist",
-    "Real-Time Live Synced Karaoke Lyrics powered by LRCLIB.net synced directly to playback & tempo filters",
-    "18 Real-Time FFmpeg Studio Audio Filters (Bass Boost, Nightcore, Vaporwave, 8D Surround, Karaoke Vocal Cut, Phonk, Lo-Fi & more) applied mid-song without losing your spot",
-    "Custom Cyber-Neon High-DPI Now Playing & Noobify Wrapped DJ Stats Cards"
+    "Seamless Zero-Interruption Mid-Song Filter Morphing: Switching between all 18 Studio FFmpeg Audio Filters (Bass Boost, Nightcore, Vaporwave, 8D Surround, Karaoke, Phonk, Lo-Fi & more) now crossfades live in ~35ms without stopping or interrupting the song!",
+    "Constantly-Updating Single Player HUD in Voice Chat & Text Chat: Noobify now keeps ONE clean live-updating interface inside your Voice Channel’s built-in chat (plus updates the Voice Channel sidebar status!) — deleting/editing in-place with zero message spam or image flicker",
+    "24/7 Unlimited Cloud Hosting: Now running permanently 24/7 on Oracle Cloud Always Free (Ubuntu 24.04 + PM2) alongside the Noobverse Valorant Tracker Bot!"
+  ],
+  "fixes": [
+    "Fixed YouTube 403 Forbidden error during /seek and filter changes by keeping yt-dlp in full control of streaming + added automatic SoundCloud fallback",
+    "Fixed duplicate Now Playing cards on /play and /search and kept the 🎛️ Filters dropdown open for rapid 1-click filter auditioning",
+    "Fixed timestamp drift across tempo-changing filters (Nightcore/Vaporwave/2x) for rock-solid Live Synced Karaoke Lyrics",
+    "Fixed Voice Channel HUD migration when admins move Noobify between voice channels and cleared discord.js / yt-dlp deprecation warnings"
   ]
 }

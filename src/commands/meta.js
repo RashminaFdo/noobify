@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, MessageFlags } from 'discord.js';
 import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { buildIdleRequestBanner } from '../services/requestChannel.js';
@@ -63,7 +63,7 @@ export const setupCommand = {
           `• **Track Announcements:** ${s.announce_tracks ? '🟢 ON' : '⚪ OFF'}`,
         BRAND.COLORS.CYAN
       );
-      return interaction.reply({ embeds: [embed], ephemeral: true });
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
     }
 
     if (sub === 'dj-role') {
@@ -93,7 +93,7 @@ export const setupCommand = {
     }
 
     if (sub === 'request-channel') {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
         let channel = interaction.options.getChannel('channel');
         if (!channel) {

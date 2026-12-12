@@ -1,4 +1,4 @@
-import { EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import { EmbedBuilder, SlashCommandBuilder, MessageFlags } from 'discord.js';
 import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
@@ -16,7 +16,7 @@ export const likeCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     if (!player?.current) {
-      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is currently playing!')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is currently playing!')], flags: MessageFlags.Ephemeral });
     }
 
     const userTag = interaction.member?.displayName || interaction.user.username;
@@ -29,7 +29,7 @@ export const likeCommand = {
           `❤️ Saved **${player.current.title}** to your private **Liked Songs** playlist!\nPlay it anytime with \`/playlist play Liked Songs\`.`
         ),
       ],
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   },
 };
@@ -42,7 +42,7 @@ export const grabCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     if (!player?.current) {
-      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now.')], flags: MessageFlags.Ephemeral });
     }
 
     const track = player.current;
@@ -64,12 +64,12 @@ export const grabCommand = {
       await interaction.user.send({ embeds: [embed] });
       await interaction.reply({
         embeds: [buildSuccessEmbed(`📩 Sent **${truncate(track.title, 50)}** directly to your DMs!`)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     } catch {
       await interaction.reply({
         embeds: [buildErrorEmbed('Could not DM you! Please enable Direct Messages from server members in Discord privacy settings.')],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
   },
@@ -159,8 +159,8 @@ export const sleepTimerCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], flags: MessageFlags.Ephemeral });
 
     const mins = interaction.options.getInteger('minutes', true);
     const endsAt = player.setSleepTimer(mins);
@@ -209,7 +209,7 @@ export const sessionCommand = {
       if (list.length === 0) {
         return interaction.reply({
           embeds: [buildInfoEmbed('🔖 Saved Sessions', 'You have no saved queue bookmarks yet. Use `/session save <name>`!')],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
       const lines = list.map((s, i) => {
@@ -218,7 +218,7 @@ export const sessionCommand = {
       });
       return interaction.reply({
         embeds: [buildInfoEmbed('🔖 Your Saved Sessions', lines.join('\n'))],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -226,15 +226,15 @@ export const sessionCommand = {
       const name = interaction.options.getString('name', true);
       const removed = db.deleteSession(guildId, userId, name);
       if (!removed) {
-        return interaction.reply({ embeds: [buildErrorEmbed(`Session "${name}" not found.`)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(`Session "${name}" not found.`)], flags: MessageFlags.Ephemeral });
       }
-      return interaction.reply({ embeds: [buildSuccessEmbed(`🗑️ Deleted session bookmark **${removed.name}**.`)], ephemeral: true });
+      return interaction.reply({ embeds: [buildSuccessEmbed(`🗑️ Deleted session bookmark **${removed.name}**.`)], flags: MessageFlags.Ephemeral });
     }
 
     if (sub === 'save') {
       const player = playerManager.get(guildId);
       if (!player || (!player.current && player.queue.length === 0)) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing to bookmark!')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing to bookmark!')], flags: MessageFlags.Ephemeral });
       }
       const name = interaction.options.getString('name', true);
       const tracks = [...(player.current ? [player.current] : []), ...player.queue];
@@ -257,7 +257,7 @@ export const sessionCommand = {
             `🔖 Saved session **${name}** (${tracks.length} tracks, paused at \`${formatDuration(seekSec)}\`, FX: \`${player.filterKey}\`).\nResume anytime with \`/session resume ${name}\`!`
           ),
         ],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -265,16 +265,16 @@ export const sessionCommand = {
       const name = interaction.options.getString('name', true);
       const session = db.getSessionByName(guildId, userId, name);
       if (!session) {
-        return interaction.reply({ embeds: [buildErrorEmbed(`Session "${name}" not found.`)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(`Session "${name}" not found.`)], flags: MessageFlags.Ephemeral });
       }
 
       const existing = playerManager.get(guildId);
       const vcCheck = checkSameVoiceChannel(interaction, existing);
-      if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+      if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
 
       const tracks = JSON.parse(session.tracks_json || '[]');
       if (tracks.length === 0) {
-        return interaction.reply({ embeds: [buildErrorEmbed('That saved session has no tracks.')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('That saved session has no tracks.')], flags: MessageFlags.Ephemeral });
       }
 
       await interaction.deferReply();

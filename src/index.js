@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { ActivityType, Client, Collection, Events, GatewayIntentBits } from 'discord.js';
+import { ActivityType, Client, Collection, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
 import { commands } from './commands/index.js';
 import { ensureYtDlp, getFfmpegPath } from './services/binaries.js';
 import { playerManager } from './services/playerManager.js';
@@ -18,11 +18,13 @@ if (!token || token === 'your_discord_bot_token_here') {
   process.exit(1);
 }
 
-// Pre-warm binaries on boot
 console.log(`[Noobify] FFmpeg binary: ${getFfmpegPath()}`);
 ensureYtDlp()
   .then((p) => console.log(`[Noobify] yt-dlp ready: ${p}`))
   .catch((err) => console.warn(`[Noobify] yt-dlp pre-warm warning: ${err.message}`));
+
+let activeClient = null;
+let httpServer = null;
 
 function createBotClient(withMessageContent = true) {
   const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates];
@@ -42,15 +44,35 @@ function createBotClient(withMessageContent = true) {
     playerManager.init(readyClient);
     await playerManager.restore247Sessions(readyClient);
     await announceUpdateIfNeeded(readyClient);
-    startWebServer(readyClient);
+    if (!httpServer) {
+      httpServer = startWebServer(readyClient);
+    }
   });
 
-  // 24/7 vs Auto-Leave detection when humans leave voice channels
+  // Track both human listeners leaving AND admins dragging/kicking the bot between voice channels!
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     const guildId = oldState.guild?.id || newState.guild?.id;
     const player = playerManager.get(guildId);
-    if (!player || !player.voiceChannelId) return;
+    if (!player) return;
 
+    // 1. Bot itself was moved or disconnected by an admin
+    if (client.user && newState.id === client.user.id) {
+      if (oldState.channelId && newState.channelId && oldState.channelId !== newState.channelId) {
+        player.handleBotMovedChannel(newState.channelId).catch(() => {});
+        return;
+      }
+      if (oldState.channelId && !newState.channelId) {
+        if (player.mode247) {
+          setTimeout(() => player.rejoin247IfNeeded(), 4000);
+        } else {
+          playerManager.destroy(guildId);
+        }
+        return;
+      }
+    }
+
+    // 2. Human listeners joined or left the bot's voice channel
+    if (!player.voiceChannelId) return;
     const botVc = oldState.guild.channels.cache.get(player.voiceChannelId);
     if (!botVc || !botVc.isVoiceBased()) return;
 
@@ -100,7 +122,10 @@ function createBotClient(withMessageContent = true) {
       await cmd.execute(interaction);
     } catch (err) {
       console.error(`[Noobify] Interaction error:`, err);
-      const reply = { embeds: [buildErrorEmbed('An unexpected error occurred while running that action.')], ephemeral: true };
+      const reply = {
+        embeds: [buildErrorEmbed('An unexpected error occurred while running that action.')],
+        flags: MessageFlags.Ephemeral,
+      };
       if (interaction.isRepliable()) {
         if (interaction.replied || interaction.deferred) {
           await interaction.followUp(reply).catch(() => {});
@@ -122,18 +147,36 @@ process.on('unhandledRejection', (err) => {
   console.error('[Noobify] Unhandled promise rejection:', err);
 });
 
+function gracefulShutdown(signal) {
+  console.log(`[Noobify] Received ${signal}, cleaning up audio streams and shutting down...`);
+  try {
+    playerManager.destroyAll();
+  } catch {
+    // ignore
+  }
+  if (httpServer) {
+    httpServer.close(() => {});
+  }
+  if (activeClient) {
+    activeClient.destroy();
+  }
+  setTimeout(() => process.exit(0), 500);
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
 async function start() {
   try {
-    const client = createBotClient(true);
-    await client.login(token);
+    activeClient = createBotClient(true);
+    await activeClient.login(token);
   } catch (err) {
-    // Graceful fallback if Message Content Intent hasn't been toggled in Discord Developer Portal yet!
     if (String(err?.code || err?.message).includes('DisallowedIntents') || err?.code === 4014) {
       console.warn(
-        '[Noobify] Message Content Intent is not enabled in Discord Developer Portal. Retrying without it (all slash commands & buttons still work 100%; toggle Message Content Intent later if using #noobify-requests).'
+        '[Noobify] Message Content Intent is not enabled in Discord Developer Portal. Retrying without it.'
       );
-      const fallbackClient = createBotClient(false);
-      await fallbackClient.login(token);
+      activeClient = createBotClient(false);
+      await activeClient.login(token);
     } else {
       console.error('[Noobify] Failed to login:', err);
       process.exit(1);

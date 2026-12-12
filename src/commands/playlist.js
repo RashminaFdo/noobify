@@ -1,4 +1,4 @@
-import { EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import { EmbedBuilder, SlashCommandBuilder, MessageFlags } from 'discord.js';
 import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
@@ -259,10 +259,10 @@ export const playlistCommand = {
                 `Add songs anytime with \`/playlist add\` or click **➕ Save to Playlist** while listening.`
             ),
           ],
-          ephemeral: isPriv,
+          flags: (isPriv) ? MessageFlags.Ephemeral : undefined,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -276,7 +276,7 @@ export const playlistCommand = {
       const collaborative = interaction.options.getBoolean('collaborative');
       const isPriv = visibility === 'private';
 
-      await interaction.deferReply({ ephemeral: isPriv });
+      await interaction.deferReply({ flags: (isPriv) ? MessageFlags.Ephemeral : undefined });
 
       try {
         const resolved = await resolveQuery(link, { id: userId, tag: userTag }, { maxPlaylistItems: 100 });
@@ -337,7 +337,7 @@ export const playlistCommand = {
               'No playlists match that filter yet! Create one with `/playlist create` or import a YouTube Mix / Spotify playlist with `/playlist import`.'
             ),
           ],
-          ephemeral: isPrivateOnly,
+          flags: (isPrivateOnly) ? MessageFlags.Ephemeral : undefined,
         });
       }
 
@@ -364,7 +364,7 @@ export const playlistCommand = {
         .setDescription(lines.join('\n'))
         .setFooter({ text: 'Tip: Run /playlist play <name> or /playlist view <name> • 🔒 = Private, 🌐🤝 = Public Collaborative' });
 
-      return interaction.reply({ embeds: [embed], ephemeral: isPrivateOnly || filter === 'mine' });
+      return interaction.reply({ embeds: [embed], flags: (isPrivateOnly || filter === 'mine') ? MessageFlags.Ephemeral : undefined });
     }
 
     // -----------------------------------------------------------------------
@@ -376,7 +376,7 @@ export const playlistCommand = {
       if (!pl) {
         return interaction.reply({
           embeds: [buildErrorEmbed('Playlist not found (or it is a Private playlist owned by someone else).')],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
 
@@ -385,7 +385,7 @@ export const playlistCommand = {
       return interaction.reply({
         embeds: [embed],
         components: buildPlaylistActionRows(pl, safePage, totalPages),
-        ephemeral: pl.visibility === 'private',
+        flags: (pl.visibility === 'private') ? MessageFlags.Ephemeral : undefined,
       });
     }
 
@@ -401,25 +401,25 @@ export const playlistCommand = {
       if (!pl) {
         return interaction.reply({
           embeds: [buildErrorEmbed('Playlist not found (or it is a Private playlist owned by another member).')],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
 
       const existingPlayer = playerManager.get(guildId);
       const vcCheck = checkSameVoiceChannel(interaction, existingPlayer);
       if (!vcCheck.ok) {
-        return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
       }
 
       const rows = db.getPlaylistTracks(pl.id);
       if (rows.length === 0) {
         return interaction.reply({
           embeds: [buildErrorEmbed(`Playlist **${pl.name}** has no tracks yet!`)],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
 
-      await interaction.deferReply({ ephemeral: pl.visibility === 'private' });
+      await interaction.deferReply({ flags: (pl.visibility === 'private') ? MessageFlags.Ephemeral : undefined });
 
       try {
         db.incrementPlaylistPlayCount(pl.id);
@@ -459,16 +459,16 @@ export const playlistCommand = {
 
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
       if (!pl) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found or is private.')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found or is private.')], flags: MessageFlags.Ephemeral });
       }
       if (!db.canAddTracksToPlaylist(pl, userId)) {
         return interaction.reply({
           embeds: [buildErrorEmbed(`**${pl.name}** is read-only. Only **${pl.owner_tag}** can add tracks to it.`)],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
 
-      await interaction.deferReply({ ephemeral: pl.visibility === 'private' });
+      await interaction.deferReply({ flags: (pl.visibility === 'private') ? MessageFlags.Ephemeral : undefined });
       try {
         const resolved = await resolveQuery(query, { id: userId, tag: userTag }, { maxPlaylistItems: 60 });
         db.addTracksToPlaylist(pl.id, resolved.tracks, userId, userTag);
@@ -492,25 +492,25 @@ export const playlistCommand = {
     if (sub === 'addcurrent') {
       const player = playerManager.get(guildId);
       if (!player?.current) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], flags: MessageFlags.Ephemeral });
       }
 
       const idOrName = interaction.options.getString('playlist', true);
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
       if (!pl) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found or is private.')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found or is private.')], flags: MessageFlags.Ephemeral });
       }
       if (!db.canAddTracksToPlaylist(pl, userId)) {
         return interaction.reply({
           embeds: [buildErrorEmbed(`You don't have permission to add songs to **${pl.name}**.`)],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
 
       db.addTracksToPlaylist(pl.id, [player.current], userId, userTag);
       return interaction.reply({
         embeds: [buildSuccessEmbed(`➕ Added **${player.current.title}** to **${pl.name}**!`)],
-        ephemeral: pl.visibility === 'private',
+        flags: (pl.visibility === 'private') ? MessageFlags.Ephemeral : undefined,
       });
     }
 
@@ -520,7 +520,7 @@ export const playlistCommand = {
     if (sub === 'savequeue') {
       const player = playerManager.get(guildId);
       if (!player || (!player.current && player.queue.length === 0)) {
-        return interaction.reply({ embeds: [buildErrorEmbed('There is no active queue to save!')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('There is no active queue to save!')], flags: MessageFlags.Ephemeral });
       }
 
       const name = interaction.options.getString('name', true);
@@ -544,10 +544,10 @@ export const playlistCommand = {
               `💾 Saved **${allTracks.length}** songs from the current queue into ${visibility === 'private' ? '🔒' : '🌐'} **${pl.name}**!`
             ),
           ],
-          ephemeral: visibility === 'private',
+          flags: (visibility === 'private') ? MessageFlags.Ephemeral : undefined,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -558,17 +558,17 @@ export const playlistCommand = {
       const idOrName = interaction.options.getString('playlist', true);
       const newName = interaction.options.getString('new_name', true);
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
-      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], ephemeral: true });
+      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], flags: MessageFlags.Ephemeral });
 
       try {
         const oldName = pl.name;
         const updated = db.renamePlaylist(pl.id, userId, newName);
         return interaction.reply({
           embeds: [buildSuccessEmbed(`✏️ Renamed playlist **${oldName}** → **${updated.name}**!`)],
-          ephemeral: updated.visibility === 'private',
+          flags: (updated.visibility === 'private') ? MessageFlags.Ephemeral : undefined,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -580,7 +580,7 @@ export const playlistCommand = {
       const mode = interaction.options.getString('mode', true);
       const collab = interaction.options.getBoolean('collaborative');
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
-      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], ephemeral: true });
+      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], flags: MessageFlags.Ephemeral });
 
       try {
         const updated = db.updatePlaylistVisibility(pl.id, userId, mode, collab);
@@ -590,10 +590,10 @@ export const playlistCommand = {
               `🔐 Updated **${updated.name}** → ${updated.visibility === 'private' ? '🔒 **Private (Only You)**' : `🌐 **Public** (${updated.collaborative ? 'Collaborative' : 'Read-Only'})`}`
             ),
           ],
-          ephemeral: updated.visibility === 'private',
+          flags: (updated.visibility === 'private') ? MessageFlags.Ephemeral : undefined,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -604,16 +604,16 @@ export const playlistCommand = {
       const idOrName = interaction.options.getString('playlist', true);
       const pos = interaction.options.getInteger('position', true);
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
-      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], ephemeral: true });
+      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], flags: MessageFlags.Ephemeral });
 
       try {
         const removed = db.removeTrackFromPlaylist(pl.id, userId, pos);
         return interaction.reply({
           embeds: [buildSuccessEmbed(`🗑️ Removed **#${pos} ${removed.title}** from **${pl.name}**.`)],
-          ephemeral: pl.visibility === 'private',
+          flags: (pl.visibility === 'private') ? MessageFlags.Ephemeral : undefined,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -625,7 +625,7 @@ export const playlistCommand = {
       const newName = interaction.options.getString('new_name', true);
       const visibility = interaction.options.getString('visibility') || 'private';
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
-      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found or is private.')], ephemeral: true });
+      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found or is private.')], flags: MessageFlags.Ephemeral });
 
       try {
         const cloned = db.clonePlaylist(pl.id, guildId, userId, userTag, newName, visibility);
@@ -635,10 +635,10 @@ export const playlistCommand = {
               `📋 Cloned **${pl.name}** (${cloned.track_count} songs) into your ${visibility === 'private' ? '🔒 Private' : '🌐 Public'} playlist **${cloned.name}**!`
             ),
           ],
-          ephemeral: visibility === 'private',
+          flags: (visibility === 'private') ? MessageFlags.Ephemeral : undefined,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -648,16 +648,16 @@ export const playlistCommand = {
     if (sub === 'delete') {
       const idOrName = interaction.options.getString('playlist', true);
       const pl = db.resolveAccessiblePlaylist(guildId, userId, idOrName);
-      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], ephemeral: true });
+      if (!pl) return interaction.reply({ embeds: [buildErrorEmbed('Playlist not found.')], flags: MessageFlags.Ephemeral });
 
       try {
         db.deletePlaylist(pl.id, userId);
         return interaction.reply({
           embeds: [buildSuccessEmbed(`🗑️ Permanently deleted playlist **${pl.name}**.`)],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       } catch (err) {
-        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(err.message)], flags: MessageFlags.Ephemeral });
       }
     }
   },

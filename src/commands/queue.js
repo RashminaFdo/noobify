@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, SlashCommandBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, SlashCommandBuilder, MessageFlags } from 'discord.js';
 import { BRAND, SOURCE_BADGES } from '../config/constants.js';
 import { playerManager } from '../services/playerManager.js';
 import { buildErrorEmbed, buildSuccessEmbed } from '../utils/embeds.js';
@@ -75,7 +75,7 @@ export const queueCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     if (!player || (!player.current && player.queue.length === 0)) {
-      return interaction.reply({ embeds: [buildErrorEmbed('The queue is currently empty.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('The queue is currently empty.')], flags: MessageFlags.Ephemeral });
     }
     const page = interaction.options.getInteger('page') || 1;
     await interaction.reply(buildQueuePayload(player, page));
@@ -90,9 +90,9 @@ export const shuffleCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
     if (!player || player.queue.length < 2) {
-      return interaction.reply({ embeds: [buildErrorEmbed('Need at least 2 tracks in queue to shuffle.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('Need at least 2 tracks in queue to shuffle.')], flags: MessageFlags.Ephemeral });
     }
     player.shuffleQueue();
     await interaction.reply({ embeds: [buildSuccessEmbed(`🔀 Shuffled **${player.queue.length}** queued tracks!`)] });
@@ -118,8 +118,8 @@ export const loopCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], flags: MessageFlags.Ephemeral });
 
     const mode = interaction.options.getString('mode', true);
     player.setLoop(mode);
@@ -176,9 +176,9 @@ export const queueOpsCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
     if (!player || player.queue.length === 0) {
-      return interaction.reply({ embeds: [buildErrorEmbed('The queue is empty.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('The queue is empty.')], flags: MessageFlags.Ephemeral });
     }
 
     const sub = interaction.options.getSubcommand();
@@ -213,7 +213,7 @@ export const queueOpsCommand = {
     if (sub === 'remove') {
       const pos = interaction.options.getInteger('position', true);
       if (pos > player.queue.length) {
-        return interaction.reply({ embeds: [buildErrorEmbed(`Track #${pos} does not exist.`)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(`Track #${pos} does not exist.`)], flags: MessageFlags.Ephemeral });
       }
       const [removed] = player.queue.splice(pos - 1, 1);
       player.notifyRequestChannel();
@@ -224,7 +224,7 @@ export const queueOpsCommand = {
       const from = interaction.options.getInteger('from', true);
       const to = interaction.options.getInteger('to', true);
       if (from > player.queue.length || to > player.queue.length) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Position out of queue bounds.')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Position out of queue bounds.')], flags: MessageFlags.Ephemeral });
       }
       const [item] = player.queue.splice(from - 1, 1);
       player.queue.splice(to - 1, 0, item);
@@ -236,7 +236,7 @@ export const queueOpsCommand = {
       const a = interaction.options.getInteger('first', true);
       const b = interaction.options.getInteger('second', true);
       if (a > player.queue.length || b > player.queue.length) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Position out of queue bounds.')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Position out of queue bounds.')], flags: MessageFlags.Ephemeral });
       }
       [player.queue[a - 1], player.queue[b - 1]] = [player.queue[b - 1], player.queue[a - 1]];
       player.notifyRequestChannel();

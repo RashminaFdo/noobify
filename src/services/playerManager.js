@@ -38,6 +38,17 @@ class PlayerManager {
     }
   }
 
+  destroyAll() {
+    for (const [guildId, player] of this.players.entries()) {
+      try {
+        player.destroy();
+      } catch {
+        // ignore
+      }
+      this.players.delete(guildId);
+    }
+  }
+
   /**
    * Automatically rejoins all guilds with 24/7 mode enabled when Noobify boots up!
    */

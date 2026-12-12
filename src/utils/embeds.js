@@ -100,16 +100,74 @@ export function buildPlayerControlRows(player) {
 }
 
 /**
- * Generates the complete Now Playing Discord payload (High-DPI PNG HUD card + sleek embed + 2-row buttons).
+ * Builds just the Embed + 2-row Buttons (no PNG re-upload!) so 10-second live ticks
+ * and filter/volume/pause edits update the existing HUD message in-place with ZERO image flicker!
+ */
+export function buildNowPlayingEmbedAndComponents(player) {
+  const track = player.current;
+  if (!track) {
+    return buildStandbyHudPayload(player);
+  }
+
+  const currentMs = player.getCurrentPlaybackMs();
+  const sourceBadge = SOURCE_BADGES[track.source] || SOURCE_BADGES.other;
+  const filterInfo = AUDIO_FILTERS[player.filterKey] || AUDIO_FILTERS.off;
+  const pausedBadge = player.isPaused() ? '  •  ⏸️ **PAUSED**' : '';
+  const upNextText = player.queue[0]
+    ? `\`${truncate(player.queue[0].title, 44)}\` (+${player.queue.length} queued)`
+    : player.autoplay
+      ? '♾️ Autoplay Mix Ready'
+      : 'Queue Empty';
+
+  const embed = new EmbedBuilder()
+    .setColor(player.isPaused() ? BRAND.COLORS.WARNING : BRAND.COLORS.CYAN)
+    .setAuthor({
+      name: `NOOBIFY LIVE PLAYER  •  ${sourceBadge.emoji} ${sourceBadge.label}`,
+    })
+    .setTitle(truncate(track.title, 80))
+    .setURL(track.url || null)
+    .setDescription(
+      `${buildProgressBar(currentMs, track.durationSec, 18)}${pausedBadge}\n` +
+        `🎛️ Filter: **${filterInfo.emoji} ${filterInfo.label}**  •  🔊 Vol: **${player.volume}%**  •  🌙 24/7: **${player.mode247 ? 'ON' : 'OFF'}**\n` +
+        `📜 Up Next: ${upNextText}`
+    )
+    .setImage('attachment://noobify-nowplaying.png')
+    .setFooter({
+      text: `Requested by ${track.requestedBy?.tag || 'Noobverse Member'} • Live HUD updates automatically • Noobverse`,
+    });
+
+  return {
+    embeds: [embed],
+    components: buildPlayerControlRows(player),
+  };
+}
+
+export function buildStandbyHudPayload(player) {
+  const embed = new EmbedBuilder()
+    .setColor(BRAND.COLORS.DARK)
+    .setTitle(player.mode247 ? '🌙 Noobify 24/7 Standby' : '🎧 Noobify Idle')
+    .setDescription(
+      player.mode247
+        ? 'Queue finished — staying connected in voice because **24/7 Mode is ON**.\nRun `/play <song or link>`, `/playlist play`, or `/radio` anytime!'
+        : 'Queue finished! Run `/play <song or link>` or `/radio` to start another session.'
+    )
+    .setFooter({ text: 'Noobify • Noobverse Music (100% Free Forever)' });
+
+  return {
+    embeds: [embed],
+    components: [],
+    attachments: [],
+    files: [],
+  };
+}
+
+/**
+ * Generates the complete Now Playing Discord payload including freshly rendered high-DPI PNG HUD card.
  */
 export async function buildNowPlayingPayload(player) {
   const track = player.current;
   if (!track) {
-    return {
-      embeds: [buildInfoEmbed('🎧 Noobify Idle', 'Nothing is playing right now. Use `/play <song or link>` or `/radio`!')],
-      components: [],
-      files: [],
-    };
+    return buildStandbyHudPayload(player);
   }
 
   const currentMs = player.getCurrentPlaybackMs();
@@ -126,29 +184,13 @@ export async function buildNowPlayingPayload(player) {
   });
 
   const attachment = new AttachmentBuilder(pngBuffer, { name: 'noobify-nowplaying.png' });
-  const sourceBadge = SOURCE_BADGES[track.source] || SOURCE_BADGES.other;
-  const filterInfo = AUDIO_FILTERS[player.filterKey] || AUDIO_FILTERS.off;
-
-  const embed = new EmbedBuilder()
-    .setColor(BRAND.COLORS.CYAN)
-    .setAuthor({
-      name: `NOOBIFY NOW PLAYING  •  ${sourceBadge.emoji} ${sourceBadge.label}`,
-    })
-    .setTitle(truncate(track.title, 80))
-    .setURL(track.url || null)
-    .setDescription(
-      `${buildProgressBar(currentMs, track.durationSec, 18)}\n` +
-        `🎛️ Filter: **${filterInfo.emoji} ${filterInfo.label}**  •  🔊 Vol: **${player.volume}%**  •  🌙 24/7: **${player.mode247 ? 'ON' : 'OFF'}**`
-    )
-    .setImage('attachment://noobify-nowplaying.png')
-    .setFooter({
-      text: `Up Next: ${player.queue[0] ? truncate(player.queue[0].title, 48) : player.autoplay ? 'Autoplay Mix Ready' : 'Queue Empty'} • Noobverse`,
-    });
+  const { embeds, components } = buildNowPlayingEmbedAndComponents(player);
 
   return {
-    embeds: [embed],
+    embeds,
     files: [attachment],
-    components: buildPlayerControlRows(player),
+    attachments: [],
+    components,
   };
 }
 

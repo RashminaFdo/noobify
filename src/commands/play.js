@@ -1,9 +1,9 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { AUDIO_FILTERS, BRAND, FILTER_LIST, SOURCE_BADGES } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
 import { resolveQuery, searchTracks } from '../services/resolver.js';
-import { buildErrorEmbed, buildInfoEmbed, buildNowPlayingPayload } from '../utils/embeds.js';
+import { buildErrorEmbed, buildInfoEmbed, buildSuccessEmbed } from '../utils/embeds.js';
 import { checkSameVoiceChannel } from '../utils/permissions.js';
 import { formatDuration, truncate } from '../utils/time.js';
 
@@ -78,10 +78,10 @@ export const playCommand = {
     const existingPlayer = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, existingPlayer);
     if (!vcCheck.ok) {
-      return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
     }
 
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const rawQuery = interaction.options.getString('query', true).trim();
     const filterKey = interaction.options.getString('filter');
@@ -136,15 +136,20 @@ export const playCommand = {
       await player.connect(vcCheck.voiceChannel, interaction.channelId);
 
       if (filterKey && AUDIO_FILTERS[filterKey]) {
-        player.filterKey = filterKey;
+        await player.setFilter(filterKey);
       }
 
       const wasIdle = !player.current;
       await player.enqueue(tracks, { playNext, shuffle });
 
       if (wasIdle && tracks.length === 1) {
-        const payload = await buildNowPlayingPayload(player);
-        return interaction.editReply(payload);
+        return interaction.editReply({
+          embeds: [
+            buildSuccessEmbed(
+              `▶️ Playing **${truncate(tracks[0].title, 64)}** — Live Player HUD is active in <#${vcCheck.voiceChannel.id}>!`
+            ),
+          ],
+        });
       }
 
       const badge = SOURCE_BADGES[source] || SOURCE_BADGES.other;

@@ -6,12 +6,13 @@ import { spawn } from 'node:child_process';
 import { NoobifyDatabase } from '../src/services/database.js';
 import { ensureYtDlp, getFfmpegPath, getYtDlpVersion } from '../src/services/binaries.js';
 import { resolveQuery } from '../src/services/resolver.js';
+import { LivePcmFilterGraph } from '../src/services/streamFactory.js';
 import { cleanTrackQuery, fetchLyrics, getActiveLrcIndex, parseLrc } from '../src/services/lyricsService.js';
 import { generateNowPlayingCard } from '../src/utils/nowPlayingCard.js';
 import { generateMusicStatsCard } from '../src/utils/musicStatsCard.js';
 import { createNoobifyHttpServer } from '../src/web/server.js';
 import { commands } from '../src/commands/index.js';
-import { AUDIO_FILTERS } from '../src/config/constants.js';
+import { AUDIO_FILTERS, FILTER_LIST } from '../src/config/constants.js';
 import { parseSeekInput } from '../src/utils/time.js';
 
 // ============================================================================
@@ -298,5 +299,102 @@ test('Embedded HTTP API serves /api/health and strictly excludes private playlis
   } finally {
     server.close();
     memDb.close();
+  }
+});
+
+// ============================================================================
+// 8. SEAMLESS ZERO-INTERRUPTION MID-SONG FILTER DSP HOT-SWAP & ALL 18 FILTERS
+// ============================================================================
+test('LivePcmFilterGraph seamlessly hot-swaps filters mid-stream (off -> bassboost -> nightcore -> 8d -> off) without interruption', async () => {
+  const ffmpeg = getFfmpegPath();
+  // Continuous 2-second synthetic stereo PCM source
+  const sourceProc = spawn(
+    ffmpeg,
+    [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-re',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:duration=1.8',
+      '-f',
+      's16le',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      'pipe:1',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+  );
+
+  const graph = new LivePcmFilterGraph(sourceProc.stdout, ffmpeg, 'off');
+  let totalBytes = 0;
+  let misalignedChunks = 0;
+
+  graph.outputStream.on('data', (chunk) => {
+    totalBytes += chunk.length;
+    if (chunk.length % 4 !== 0) misalignedChunks += 1;
+  });
+
+  // Rapidly morph filters mid-stream without stopping sourceProc or outputStream!
+  setTimeout(() => graph.setFilter('bassboost'), 250);
+  setTimeout(() => graph.setFilter('nightcore'), 600);
+  setTimeout(() => graph.setFilter('8d'), 950);
+  setTimeout(() => graph.setFilter('off'), 1300);
+
+  await new Promise((resolve, reject) => {
+    graph.outputStream.once('end', resolve);
+    graph.outputStream.once('error', reject);
+    setTimeout(() => {
+      graph.destroy();
+      try { sourceProc.kill('SIGKILL'); } catch {}
+      resolve();
+    }, 4500);
+  });
+
+  graph.destroy();
+  try { sourceProc.kill('SIGKILL'); } catch {}
+
+  assert.equal(misalignedChunks, 0, 'Every emitted PCM chunk must stay 4-byte stereo aligned');
+  assert.ok(totalBytes > 40000, `Expected >40KB continuous PCM across hot-swaps, got ${totalBytes}`);
+});
+
+test('All 18 studio FFmpeg audio filter presets execute cleanly with valid 4-byte stereo PCM', async () => {
+  const ffmpeg = getFfmpegPath();
+  for (const f of FILTER_LIST) {
+    if (!f.ffmpegAf) continue;
+    const bytes = await new Promise((resolve, reject) => {
+      const p = spawn(
+        ffmpeg,
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=440:duration=0.05',
+          '-af',
+          f.ffmpegAf,
+          '-f',
+          's16le',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+          'pipe:1',
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+      );
+      let len = 0;
+      let err = '';
+      p.stdout.on('data', (c) => { len += c.length; });
+      p.stderr.on('data', (c) => { err += c.toString(); });
+      p.on('close', (code) => (code === 0 ? resolve(len) : reject(new Error(`${f.key}: ${err}`))));
+    });
+    assert.ok(bytes > 0 && bytes % 4 === 0, `Filter ${f.key} emitted invalid PCM length ${bytes}`);
   }
 });

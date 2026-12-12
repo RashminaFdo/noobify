@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { SlashCommandBuilder, MessageFlags } from 'discord.js';
 import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
@@ -72,7 +72,7 @@ export const mode247Command = {
     if (!vc && !player.voiceChannelId) {
       return interaction.reply({
         embeds: [buildErrorEmbed('Join the voice channel you want Noobify to stay in 24/7 first!')],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 

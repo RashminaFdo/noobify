@@ -1,22 +1,32 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
-import { buildErrorEmbed, buildNowPlayingPayload, buildSuccessEmbed } from '../utils/embeds.js';
+import { buildErrorEmbed, buildSuccessEmbed } from '../utils/embeds.js';
 import { checkSameVoiceChannel, hasDjPermissions } from '../utils/permissions.js';
 
 export const nowPlayingCommand = {
   data: new SlashCommandBuilder()
     .setName('nowplaying')
-    .setDescription('Display the high-DPI Cyber-Neon Now Playing HUD card & interactive controls.'),
+    .setDescription('Pull the single Live Cyber-Neon Now Playing HUD to the bottom of this chat.'),
 
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     if (!player || !player.current) {
-      return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now.')], ephemeral: true });
+      return interaction.reply({
+        embeds: [buildErrorEmbed('Nothing is playing right now.')],
+        flags: MessageFlags.Ephemeral,
+      });
     }
-    await interaction.deferReply();
-    const payload = await buildNowPlayingPayload(player);
-    await interaction.editReply(payload);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    player.textChannelId = interaction.channelId;
+    await player.hud.refresh({
+      forceCard: true,
+      moveToBottomChannelId: interaction.channelId,
+      forceVoiceStatus: true,
+    });
+    await interaction.editReply({
+      embeds: [buildSuccessEmbed('🎧 Refreshed the single Live Player HUD below!')],
+    });
   },
 };
 
@@ -28,11 +38,14 @@ export const pauseCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], flags: MessageFlags.Ephemeral });
 
     player.pause();
-    await interaction.reply({ embeds: [buildSuccessEmbed(`⏸️ Paused **${player.current.title}**.`)] });
+    await interaction.reply({
+      embeds: [buildSuccessEmbed(`⏸️ Paused **${player.current.title}**.`)],
+      flags: MessageFlags.Ephemeral,
+    });
   },
 };
 
@@ -44,11 +57,14 @@ export const resumeCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is paused.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is paused.')], flags: MessageFlags.Ephemeral });
 
     player.resume();
-    await interaction.reply({ embeds: [buildSuccessEmbed(`▶️ Resumed **${player.current.title}**.`)] });
+    await interaction.reply({
+      embeds: [buildSuccessEmbed(`▶️ Resumed **${player.current.title}**.`)],
+      flags: MessageFlags.Ephemeral,
+    });
   },
 };
 
@@ -63,13 +79,12 @@ export const skipCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], flags: MessageFlags.Ephemeral });
 
     const toPos = interaction.options.getInteger('to');
     const settings = db.getGuildSettings(interaction.guildId);
 
-    // Optional fair Vote-Skip when enabled & 3+ listeners in VC (unless DJ/Admin/Requester)
     if (settings.vote_skip_enabled && !hasDjPermissions(interaction, player.current)) {
       const humans = vcCheck.voiceChannel.members.filter((m) => !m.user.bot).size;
       const needed = Math.ceil(humans / 2);
@@ -87,7 +102,7 @@ export const skipCommand = {
       }
     }
 
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const skipped = await player.skip(toPos);
     await interaction.editReply({
       embeds: [
@@ -107,12 +122,12 @@ export const previousCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
     if (!player || player.history.length === 0) {
-      return interaction.reply({ embeds: [buildErrorEmbed('No previous tracks in history yet.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed('No previous tracks in history yet.')], flags: MessageFlags.Ephemeral });
     }
 
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const track = await player.previous();
     await interaction.editReply({ embeds: [buildSuccessEmbed(`⏮️ Back to **${track.title}**.`)] });
   },
@@ -126,10 +141,10 @@ export const replayCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], flags: MessageFlags.Ephemeral });
 
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await player.seek(0);
     await interaction.editReply({ embeds: [buildSuccessEmbed(`🔄 Replaying **${player.current.title}** from \`0:00\`.`)] });
   },
@@ -143,17 +158,21 @@ export const stopCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], flags: MessageFlags.Ephemeral });
 
     if (player.mode247) {
       player.stopPlaybackOnly();
       return interaction.reply({
         embeds: [buildSuccessEmbed('⏹️ Stopped playback & cleared queue. Staying in voice channel because **24/7 Mode is ON**!')],
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     playerManager.destroy(interaction.guildId);
-    await interaction.reply({ embeds: [buildSuccessEmbed('⏹️ Stopped playback, cleared queue, and left the voice channel.')] });
+    await interaction.reply({
+      embeds: [buildSuccessEmbed('⏹️ Stopped playback, cleared queue, and left the voice channel.')],
+      flags: MessageFlags.Ephemeral,
+    });
   },
 };

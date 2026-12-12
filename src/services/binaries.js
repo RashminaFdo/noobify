@@ -147,7 +147,6 @@ export function buildYtDlpBaseArgs() {
     '--no-warnings',
     '--no-check-certificates',
     '--geo-bypass',
-    '--no-call-home',
   ];
 }
 

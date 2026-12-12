@@ -1,7 +1,5 @@
-import {
-  ActionRowBuilder,
-  StringSelectMenuBuilder,
-} from 'discord.js';
+import { ActionRowBuilder,
+  StringSelectMenuBuilder,, MessageFlags } from 'discord.js';
 import { FILTER_LIST } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
@@ -26,7 +24,7 @@ export async function handleButtonInteraction(interaction) {
   if (id.startsWith('lyrics:stop:')) {
     const guildId = id.split(':')[2];
     liveLyricsController.stop(guildId, 'Live Lyrics stopped by listener.');
-    return interaction.reply({ embeds: [buildSuccessEmbed('⏹️ Stopped Live Synced Lyrics.')], ephemeral: true });
+    return interaction.reply({ embeds: [buildSuccessEmbed('⏹️ Stopped Live Synced Lyrics.')], flags: MessageFlags.Ephemeral });
   }
 
   // =========================================================================
@@ -35,15 +33,15 @@ export async function handleButtonInteraction(interaction) {
   if (id.startsWith('queue:page:')) {
     const page = Number(id.split(':')[2] || 1);
     const player = playerManager.get(interaction.guildId);
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Queue is empty.')], ephemeral: true });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Queue is empty.')], flags: MessageFlags.Ephemeral });
     return interaction.update(buildQueuePayload(player, page));
   }
 
   if (id === 'queue:clear') {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Queue is empty.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Queue is empty.')], flags: MessageFlags.Ephemeral });
     player.queue = [];
     player.notifyRequestChannel();
     return interaction.update(buildQueuePayload(player, 1));
@@ -58,7 +56,7 @@ export async function handleButtonInteraction(interaction) {
     if (!pl || !db.canViewPlaylist(pl, interaction.user.id)) {
       return interaction.reply({
         embeds: [buildErrorEmbed('This playlist no longer exists or is Private.')],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -83,40 +81,40 @@ export async function handleButtonInteraction(interaction) {
       });
       return interaction.followUp({
         embeds: [buildSuccessEmbed(res.liked ? `❤️ Liked **${pl.name}**!` : `💔 Removed like from **${pl.name}**.`)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (action === 'addcur') {
       const player = playerManager.get(interaction.guildId);
       if (!player?.current) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], flags: MessageFlags.Ephemeral });
       }
       if (!db.canAddTracksToPlaylist(pl, interaction.user.id)) {
         return interaction.reply({
           embeds: [buildErrorEmbed(`**${pl.name}** is read-only. Only **${pl.owner_tag}** can add tracks to it.`)],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
       const userTag = interaction.member?.displayName || interaction.user.username;
       db.addTracksToPlaylist(pl.id, [player.current], interaction.user.id, userTag);
       return interaction.reply({
         embeds: [buildSuccessEmbed(`➕ Added **${player.current.title}** to **${pl.name}**!`)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (action === 'play') {
       const existing = playerManager.get(interaction.guildId);
       const vcCheck = checkSameVoiceChannel(interaction, existing);
-      if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+      if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
 
       const rows = db.getPlaylistTracks(pl.id);
       if (rows.length === 0) {
-        return interaction.reply({ embeds: [buildErrorEmbed(`**${pl.name}** is empty!`)], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed(`**${pl.name}** is empty!`)], flags: MessageFlags.Ephemeral });
       }
 
-      await interaction.deferReply({ ephemeral: pl.visibility === 'private' });
+      await interaction.deferReply({ flags: (pl.visibility === 'private') ? MessageFlags.Ephemeral : undefined });
       const shuffle = extra === 'shuffle';
       db.incrementPlaylistPlayCount(pl.id);
       const userTag = interaction.member?.displayName || interaction.user.username;
@@ -153,7 +151,7 @@ export async function handleButtonInteraction(interaction) {
     // Save to Playlist button works for ANY listener (doesn't require VC control)
     if (action === 'save') {
       if (!player?.current) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], flags: MessageFlags.Ephemeral });
       }
       const userTag = interaction.member?.displayName || interaction.user.username;
       const liked = db.ensureLikedPlaylist(interaction.guildId, interaction.user.id, userTag);
@@ -193,14 +191,14 @@ export async function handleButtonInteraction(interaction) {
       return interaction.reply({
         content: `➕ **Choose where to save:** \`${truncate(player.current.title, 70)}\``,
         components: [new ActionRowBuilder().addComponents(menu)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     // Live Lyrics button
     if (action === 'lyrics') {
       if (!player?.current) {
-        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], flags: MessageFlags.Ephemeral });
       }
       await interaction.deferReply();
       try {
@@ -214,7 +212,7 @@ export async function handleButtonInteraction(interaction) {
     // Filters dropdown button
     if (action === 'filters') {
       const vcCheck = checkSameVoiceChannel(interaction, player);
-      if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+      if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
 
       const menu = new StringSelectMenuBuilder()
         .setCustomId('select:filter')
@@ -232,26 +230,26 @@ export async function handleButtonInteraction(interaction) {
       return interaction.reply({
         content: '🎛️ **Apply a live FFmpeg audio filter mid-song (100% Free!):**',
         components: [new ActionRowBuilder().addComponents(menu)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     // Voice-controlled buttons
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], flags: MessageFlags.Ephemeral });
 
     if (action === 'toggle') {
       const paused = player.togglePause();
       await interaction.message.edit({ components: buildPlayerControlRows(player) }).catch(() => {});
       return interaction.reply({
         embeds: [buildSuccessEmbed(paused ? '⏸️ Playback paused.' : '▶️ Playback resumed.')],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
     if (action === 'skip') {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const skipped = await player.skip();
       return interaction.editReply({
         embeds: [buildSuccessEmbed(`⏭️ Skipped **${skipped?.title || 'track'}**.`)],
@@ -260,9 +258,9 @@ export async function handleButtonInteraction(interaction) {
 
     if (action === 'prev') {
       if (player.history.length === 0) {
-        return interaction.reply({ embeds: [buildErrorEmbed('No previous track in history.')], ephemeral: true });
+        return interaction.reply({ embeds: [buildErrorEmbed('No previous track in history.')], flags: MessageFlags.Ephemeral });
       }
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const prev = await player.previous();
       return interaction.editReply({ embeds: [buildSuccessEmbed(`⏮️ Playing previous: **${prev.title}**.`)] });
     }
@@ -272,11 +270,11 @@ export async function handleButtonInteraction(interaction) {
         player.stopPlaybackOnly();
         return interaction.reply({
           embeds: [buildSuccessEmbed('⏹️ Stopped playback (staying in VC because 24/7 is ON).')],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
       playerManager.destroy(interaction.guildId);
-      return interaction.reply({ embeds: [buildSuccessEmbed('⏹️ Stopped playback and left VC.')], ephemeral: true });
+      return interaction.reply({ embeds: [buildSuccessEmbed('⏹️ Stopped playback and left VC.')], flags: MessageFlags.Ephemeral });
     }
 
     if (action === 'loop') {
@@ -284,7 +282,7 @@ export async function handleButtonInteraction(interaction) {
       await interaction.message.edit({ components: buildPlayerControlRows(player) }).catch(() => {});
       return interaction.reply({
         embeds: [buildSuccessEmbed(`🔁 Loop mode: **${next.toUpperCase()}**`)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -292,7 +290,7 @@ export async function handleButtonInteraction(interaction) {
       player.shuffleQueue();
       return interaction.reply({
         embeds: [buildSuccessEmbed(`🔀 Shuffled **${player.queue.length}** queued tracks!`)],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
@@ -307,7 +305,7 @@ export async function handleButtonInteraction(interaction) {
               : '⚪ **24/7 Mode OFF**.'
           ),
         ],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
   }

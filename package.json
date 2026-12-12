@@ -1,6 +1,6 @@
 {
   "name": "noobify",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Noobify — 100% Free Feature-Packed Discord Music Bot & Web Portal for the Noobverse Community (Public/Private Playlists, 24/7 Mode, Multi-Platform Links, Live Synced Lyrics, 18 Studio Filters).",
   "type": "module",
   "main": "src/index.js",

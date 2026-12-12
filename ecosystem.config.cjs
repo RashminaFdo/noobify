@@ -6,7 +6,8 @@ module.exports = {
       instances: 1,
       autorestart: true,
       watch: false,
-      max_memory_restart: '750M',
+      node_args: '--no-warnings --max-old-space-size=320',
+      max_memory_restart: '380M',
       env: {
         NODE_ENV: 'production',
         PORT: 3080,

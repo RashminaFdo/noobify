@@ -1,4 +1,4 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { FILTER_LIST } from '../config/constants.js';
 import { playerManager } from '../services/playerManager.js';
 import { buildErrorEmbed, buildSuccessEmbed } from '../utils/embeds.js';
@@ -16,13 +16,16 @@ export const volumeCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not playing anything.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not playing anything.')], flags: MessageFlags.Ephemeral });
 
     const level = interaction.options.getInteger('level', true);
     const applied = player.setVolume(level);
     const emoji = applied === 0 ? '🔇' : applied < 50 ? '🔈' : applied <= 110 ? '🔉' : '🔊';
-    await interaction.reply({ embeds: [buildSuccessEmbed(`${emoji} Volume set to **${applied}%**.`)] });
+    await interaction.reply({
+      embeds: [buildSuccessEmbed(`${emoji} Volume set to **${applied}%**.`)],
+      flags: MessageFlags.Ephemeral,
+    });
   },
 };
 
@@ -37,8 +40,8 @@ export const seekCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player?.current) return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing.')], flags: MessageFlags.Ephemeral });
 
     const raw = interaction.options.getString('time', true);
     const curSec = Math.floor(player.getCurrentPlaybackMs() / 1000);
@@ -47,11 +50,11 @@ export const seekCommand = {
     if (targetSec === null) {
       return interaction.reply({
         embeds: [buildErrorEmbed('Invalid time format! Try `1:30`, `90`, `+15`, or `-15`.')],
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
 
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
       const landed = await player.seek(targetSec);
       await interaction.editReply({
@@ -66,7 +69,7 @@ export const seekCommand = {
 export const filterCommand = {
   data: new SlashCommandBuilder()
     .setName('filter')
-    .setDescription('Apply 18 real-time studio FFmpeg audio filters mid-song without losing your spot!')
+    .setDescription('Apply 18 real-time studio FFmpeg audio filters seamlessly mid-song without interrupting playback!')
     .addStringOption((opt) =>
       opt
         .setName('preset')
@@ -83,17 +86,17 @@ export const filterCommand = {
   async execute(interaction) {
     const player = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, player);
-    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
-    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active in a voice channel.')], ephemeral: true });
+    if (!vcCheck.ok) return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    if (!player) return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active in a voice channel.')], flags: MessageFlags.Ephemeral });
 
     const preset = interaction.options.getString('preset', true);
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
       const applied = await player.setFilter(preset);
       await interaction.editReply({
         embeds: [
           buildSuccessEmbed(
-            `🎛️ Audio Filter set to **${applied.emoji} ${applied.label}**\n*${applied.description}*`
+            `🎛️ Seamlessly morphed audio to **${applied.emoji} ${applied.label}**!\n*${applied.description}*`
           ),
         ],
       });

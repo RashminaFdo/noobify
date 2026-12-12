@@ -10,8 +10,8 @@ import { AUDIO_FILTERS } from '../config/constants.js';
 import { db } from './database.js';
 import { createTrackResource, computeLogVolume } from './streamFactory.js';
 import { fetchRelatedTracks, resolvePlayableUrl } from './resolver.js';
-import { buildNowPlayingPayload } from '../utils/embeds.js';
 import { liveLyricsController } from './liveLyricsController.js';
+import { LiveHudController } from './liveHudController.js';
 
 export class GuildPlayer {
   constructor(guildId, client) {
@@ -39,12 +39,16 @@ export class GuildPlayer {
     this.filterKey = 'off';
 
     this.activeResource = null;
+    this.activeStream = null;
     this.activeCleanup = null;
-    this.baseSeekMs = 0;
+
+    // Exact piecewise playback clock (accurate across seamless mid-song tempo filter swaps!)
+    this.accumulatedSongMs = 0;
+    this.lastResourceDurationMs = 0;
     this.trackStartedAt = 0;
     this.isTransitioning = false;
 
-    this.nowPlayingMessage = null;
+    this.hud = new LiveHudController(this);
     this.idleDisconnectTimer = null;
     this.sleepTimer = null;
     this.sleepTimerEndsAt = null;
@@ -76,6 +80,7 @@ export class GuildPlayer {
       }
       this.activeCleanup = null;
     }
+    this.activeStream = null;
     this.activeResource = null;
   }
 
@@ -113,7 +118,6 @@ export class GuildPlayer {
         ]);
       } catch {
         if (this.mode247) {
-          // 24/7 Always-On Auto-Rejoin!
           setTimeout(() => this.rejoin247IfNeeded(), 4000);
         } else {
           this.destroy();
@@ -141,15 +145,29 @@ export class GuildPlayer {
     }
   }
 
+  /**
+   * Piecewise-accurate playback clock that stays exact even when toggling
+   * tempo-changing filters (Nightcore 1.25x, Vaporwave 0.85x, 2x) mid-song!
+   */
   getCurrentPlaybackMs() {
     if (!this.current) return 0;
     const tempo = AUDIO_FILTERS[this.filterKey]?.tempoMultiplier || 1.0;
-    const elapsed = this.activeResource ? this.activeResource.playbackDuration * tempo : 0;
-    const pos = Math.floor(this.baseSeekMs + elapsed);
+    const resDur = this.activeResource ? this.activeResource.playbackDuration : 0;
+    const delta = Math.max(0, resDur - this.lastResourceDurationMs);
+    const pos = Math.floor(this.accumulatedSongMs + delta * tempo);
     if (this.current.durationSec > 0) {
       return Math.min(pos, this.current.durationSec * 1000);
     }
     return pos;
+  }
+
+  snapshotPlaybackClock() {
+    if (!this.current || !this.activeResource) return;
+    const tempo = AUDIO_FILTERS[this.filterKey]?.tempoMultiplier || 1.0;
+    const resDur = this.activeResource.playbackDuration || 0;
+    const delta = Math.max(0, resDur - this.lastResourceDurationMs);
+    this.accumulatedSongMs += delta * tempo;
+    this.lastResourceDurationMs = resDur;
   }
 
   isPaused() {
@@ -181,30 +199,33 @@ export class GuildPlayer {
     if (!this.current && !this.isTransitioning) {
       return this.playNextTrack();
     }
+    this.hud.refresh().catch(() => {});
     this.notifyRequestChannel();
     return Promise.resolve(this.current);
   }
 
-  async playTrack(track, seekSec = 0, { announce = true } = {}) {
+  async playTrack(track, seekSec = 0) {
     this.isTransitioning = true;
     this.cancelIdleDisconnect();
     this.voteSkipSet.clear();
     this.cleanupCurrentStream();
 
     try {
-      const { resource, cleanup } = await createTrackResource(track, {
+      const streamSession = await createTrackResource(track, {
         seekSec,
         filterKey: this.filterKey,
         volume: this.volume,
       });
 
       this.current = track;
-      this.activeResource = resource;
-      this.activeCleanup = cleanup;
-      this.baseSeekMs = Math.max(0, Math.floor(seekSec * 1000));
+      this.activeStream = streamSession;
+      this.activeResource = streamSession.resource;
+      this.activeCleanup = streamSession.cleanup;
+      this.accumulatedSongMs = Math.max(0, Math.floor(seekSec * 1000));
+      this.lastResourceDurationMs = 0;
       this.trackStartedAt = Date.now();
 
-      this.audioPlayer.play(resource);
+      this.audioPlayer.play(streamSession.resource);
       this.isTransitioning = false;
 
       // Prefetch next track in background for instant gapless transition
@@ -212,9 +233,8 @@ export class GuildPlayer {
         resolvePlayableUrl(this.queue[0]).catch(() => {});
       }
 
-      if (announce && this.announceTracks && this.textChannelId) {
-        this.sendNowPlayingAnnouncement().catch(() => {});
-      }
+      // Single unified live HUD refresh (updates Voice Chat + Text Chat + VC Sidebar Status!)
+      this.hud.refresh({ forceCard: seekSec === 0, forceVoiceStatus: true }).catch(() => {});
       this.notifyRequestChannel();
       return track;
     } catch (err) {
@@ -234,7 +254,7 @@ export class GuildPlayer {
       return null;
     }
     const next = this.queue.shift();
-    return this.playTrack(next, 0, { announce: true });
+    return this.playTrack(next, 0);
   }
 
   async handleTrackFinished(wasError = false) {
@@ -243,7 +263,6 @@ export class GuildPlayer {
     liveLyricsController.stop(this.guildId);
 
     if (finished && !wasError) {
-      // Log to listening_history for /musicstats & /leaderboard
       if (finished.requestedBy?.id && finished.requestedBy.id !== 'autoplay') {
         const listenedSec = Math.min(
           finished.durationSec || 180,
@@ -262,7 +281,7 @@ export class GuildPlayer {
       }
 
       if (this.loopMode === 'track') {
-        return this.playTrack(finished, 0, { announce: false });
+        return this.playTrack(finished, 0);
       }
 
       this.history.unshift(finished);
@@ -279,7 +298,6 @@ export class GuildPlayer {
       return this.playNextTrack();
     }
 
-    // Queue empty: check Autoplay or 24/7 Fallback Playlist
     if (this.autoplay && finished) {
       const seen = new Set([finished.url, ...this.history.slice(0, 15).map((t) => t.url)]);
       const related = await fetchRelatedTracks(finished, seen);
@@ -293,7 +311,6 @@ export class GuildPlayer {
   }
 
   async handleEmptyQueue() {
-    // If 24/7 mode has a configured fallback playlist, keep the vibes going!
     if (this.mode247) {
       const settings = db.getGuildSettings(this.guildId);
       if (settings.fallback_playlist_id) {
@@ -312,10 +329,12 @@ export class GuildPlayer {
           return this.enqueue(mapped, { shuffle: true });
         }
       }
+      await this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
       this.notifyRequestChannel();
-      return; // Stay in VC forever in 24/7 mode!
+      return;
     }
 
+    await this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
     this.notifyRequestChannel();
     this.scheduleIdleDisconnect();
   }
@@ -339,7 +358,6 @@ export class GuildPlayer {
 
   handleVoiceChannelEmpty(isEmpty) {
     if (this.mode247) {
-      // Paid-tier feature for FREE: stay in VC even when everyone leaves!
       this.cancelIdleDisconnect();
       return;
     }
@@ -350,6 +368,17 @@ export class GuildPlayer {
     }
   }
 
+  /**
+   * Called when an admin drags/moves Noobify to another Voice Channel in Discord.
+   */
+  async handleBotMovedChannel(newVoiceChannelId) {
+    this.voiceChannelId = newVoiceChannelId;
+    if (this.mode247) {
+      db.updateGuildSettings(this.guildId, { voice_channel_id_247: newVoiceChannelId });
+    }
+    await this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
+  }
+
   // =========================================================================
   // PLAYBACK CONTROLS
   // =========================================================================
@@ -357,21 +386,25 @@ export class GuildPlayer {
   togglePause() {
     if (this.isPaused()) {
       this.audioPlayer.unpause();
+      this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
       this.notifyRequestChannel();
       return false;
     }
     this.audioPlayer.pause();
+    this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
     this.notifyRequestChannel();
     return true;
   }
 
   pause() {
     this.audioPlayer.pause();
+    this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
     this.notifyRequestChannel();
   }
 
   resume() {
     this.audioPlayer.unpause();
+    this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
     this.notifyRequestChannel();
   }
 
@@ -402,7 +435,7 @@ export class GuildPlayer {
     if (this.current) {
       this.queue.unshift(this.current);
     }
-    return this.playTrack(prev, 0, { announce: true });
+    return this.playTrack(prev, 0);
   }
 
   async seek(targetSec) {
@@ -410,19 +443,28 @@ export class GuildPlayer {
     if (this.current.isLive) throw new Error('Cannot seek inside a live radio/stream.');
     const maxSec = this.current.durationSec > 0 ? Math.max(0, this.current.durationSec - 2) : targetSec;
     const clamped = Math.max(0, Math.min(targetSec, maxSec));
-    await this.playTrack(this.current, clamped, { announce: false });
+    await this.playTrack(this.current, clamped);
     return clamped;
   }
 
+  /**
+   * SEAMLESS ZERO-INTERRUPTION MID-SONG FILTER MORPHING!
+   * Hot-swaps the Stage 2 PCM DSP worker in-place without stopping AudioPlayer or yt-dlp!
+   */
   async setFilter(filterKey) {
     if (!AUDIO_FILTERS[filterKey]) {
       throw new Error(`Unknown filter "${filterKey}".`);
     }
+    // Snapshot exact song clock at old tempo before switching filter
+    this.snapshotPlaybackClock();
     this.filterKey = filterKey;
-    if (this.current) {
-      const currentSec = this.current.isLive ? 0 : Math.floor(this.getCurrentPlaybackMs() / 1000);
-      await this.playTrack(this.current, currentSec, { announce: false });
+
+    if (this.activeStream?.setFilter) {
+      this.activeStream.setFilter(filterKey);
     }
+
+    this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
+    this.notifyRequestChannel();
     return AUDIO_FILTERS[filterKey];
   }
 
@@ -433,6 +475,8 @@ export class GuildPlayer {
       this.activeResource.volume.setVolume(computeLogVolume(clamped));
     }
     db.updateGuildSettings(this.guildId, { default_volume: clamped });
+    this.hud.refresh().catch(() => {});
+    this.notifyRequestChannel();
     return clamped;
   }
 
@@ -440,12 +484,14 @@ export class GuildPlayer {
     const order = ['off', 'track', 'queue'];
     const next = order[(order.indexOf(this.loopMode) + 1) % order.length];
     this.loopMode = next;
+    this.hud.refresh().catch(() => {});
     this.notifyRequestChannel();
     return next;
   }
 
   setLoop(mode) {
     this.loopMode = mode;
+    this.hud.refresh().catch(() => {});
     this.notifyRequestChannel();
     return mode;
   }
@@ -455,6 +501,7 @@ export class GuildPlayer {
       const j = Math.floor(Math.random() * (i + 1));
       [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
     }
+    this.hud.refresh().catch(() => {});
     this.notifyRequestChannel();
   }
 
@@ -472,6 +519,7 @@ export class GuildPlayer {
     if (this.mode247) {
       this.cancelIdleDisconnect();
     }
+    this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
     this.notifyRequestChannel();
     return this.mode247;
   }
@@ -479,6 +527,7 @@ export class GuildPlayer {
   setAutoplay(enabled) {
     this.autoplay = Boolean(enabled);
     db.updateGuildSettings(this.guildId, { autoplay: this.autoplay ? 1 : 0 });
+    this.hud.refresh().catch(() => {});
     this.notifyRequestChannel();
     return this.autoplay;
   }
@@ -513,6 +562,7 @@ export class GuildPlayer {
     this.cleanupCurrentStream();
     this.audioPlayer.stop(true);
     this.isTransitioning = false;
+    this.hud.refresh({ forceVoiceStatus: true }).catch(() => {});
     this.notifyRequestChannel();
   }
 
@@ -523,6 +573,7 @@ export class GuildPlayer {
       clearTimeout(this.sleepTimer);
       this.sleepTimer = null;
     }
+    this.hud.cleanup({ clearMessages: true }).catch(() => {});
     if (this.connection && this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
       try {
         this.connection.destroy();
@@ -532,26 +583,6 @@ export class GuildPlayer {
     }
     this.connection = null;
     this.voiceChannelId = null;
-  }
-
-  async sendNowPlayingAnnouncement() {
-    if (!this.textChannelId || !this.current) return;
-    const settings = db.getGuildSettings(this.guildId);
-    // Avoid duplicating messages inside dedicated #noobify-requests channel
-    if (settings.request_channel_id && settings.request_channel_id === this.textChannelId) {
-      return;
-    }
-
-    const channel = await this.client.channels.fetch(this.textChannelId).catch(() => null);
-    if (!channel || !channel.isTextBased()) return;
-
-    // Cleanly disable buttons on previous NP message to reduce clutter
-    if (this.nowPlayingMessage) {
-      this.nowPlayingMessage.edit({ components: [] }).catch(() => {});
-    }
-
-    const payload = await buildNowPlayingPayload(this);
-    this.nowPlayingMessage = await channel.send(payload).catch(() => null);
   }
 
   notifyRequestChannel() {

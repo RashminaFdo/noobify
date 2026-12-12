@@ -1,8 +1,8 @@
-import { SlashCommandBuilder } from 'discord.js';
+import { MessageFlags, SlashCommandBuilder } from 'discord.js';
 import { RADIO_STATIONS } from '../config/constants.js';
 import { playerManager } from '../services/playerManager.js';
 import { resolveQuery } from '../services/resolver.js';
-import { buildErrorEmbed, buildNowPlayingPayload } from '../utils/embeds.js';
+import { buildErrorEmbed, buildSuccessEmbed } from '../utils/embeds.js';
 import { checkSameVoiceChannel } from '../utils/permissions.js';
 
 export const radioCommand = {
@@ -26,10 +26,10 @@ export const radioCommand = {
     const existingPlayer = playerManager.get(interaction.guildId);
     const vcCheck = checkSameVoiceChannel(interaction, existingPlayer);
     if (!vcCheck.ok) {
-      return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], ephemeral: true });
+      return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
     }
 
-    await interaction.deferReply();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const stationId = interaction.options.getString('station', true);
 
     try {
@@ -40,10 +40,15 @@ export const radioCommand = {
 
       const player = playerManager.getOrCreate(interaction.guildId);
       await player.connect(vcCheck.voiceChannel, interaction.channelId);
-      await player.playTrack(resolved.tracks[0], 0, { announce: false });
+      await player.playTrack(resolved.tracks[0], 0);
 
-      const payload = await buildNowPlayingPayload(player);
-      await interaction.editReply(payload);
+      await interaction.editReply({
+        embeds: [
+          buildSuccessEmbed(
+            `📻 Tuned into **${resolved.tracks[0].title}** — Live Player HUD is active in <#${vcCheck.voiceChannel.id}>!`
+          ),
+        ],
+      });
     } catch (err) {
       await interaction.editReply({ embeds: [buildErrorEmbed(err.message)] });
     }
