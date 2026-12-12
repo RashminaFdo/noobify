@@ -354,13 +354,21 @@ document.getElementById('labPlayBtn').onclick = () => {
 };
 
 // ============================================================================
-// INVITE MODAL
+// INVITE BUTTON & MODAL (Pre-wired with Official Noobify Application ID)
 // ============================================================================
+const DEFAULT_CLIENT_ID = '1581256543414788128';
+const NOOBVERSE_GUILD_ID = '1301383991861055498';
 const modal = document.getElementById('inviteModal');
-document.getElementById('inviteBtn').onclick = () => modal.classList.remove('hidden');
+const clientIdInput = document.getElementById('clientIdInput');
+if (clientIdInput) clientIdInput.value = DEFAULT_CLIENT_ID;
+
+document.getElementById('inviteBtn').onclick = () => {
+  const url = `https://discord.com/oauth2/authorize?client_id=${DEFAULT_CLIENT_ID}&permissions=36703232&scope=bot%20applications.commands&guild_id=${NOOBVERSE_GUILD_ID}`;
+  window.open(url, '_blank', 'noopener');
+};
 document.getElementById('closeInviteModalBtn').onclick = () => modal.classList.add('hidden');
 document.getElementById('openInviteUrlBtn').onclick = () => {
-  const cid = document.getElementById('clientIdInput').value.trim();
+  const cid = (clientIdInput?.value || DEFAULT_CLIENT_ID).trim();
   if (!/^\d{17,21}$/.test(cid)) {
     showToast('Please enter a valid Discord Application Client ID.');
     return;
