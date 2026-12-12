@@ -10,7 +10,7 @@ import { formatDuration, truncate } from '../utils/time.js';
 export const playCommand = {
   data: new SlashCommandBuilder()
     .setName('play')
-    .setDescription('Play music from ANY link (YouTube, YT Mix, Spotify, Apple, Deezer, SoundCloud) or ANY word!')
+    .setDescription('Play music from any link (YouTube, YT Mix, Spotify, Apple, Deezer, SoundCloud) or any word!')
     .addStringOption((opt) =>
       opt
         .setName('query')

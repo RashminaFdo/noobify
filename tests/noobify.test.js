@@ -1,0 +1,302 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+
+import { NoobifyDatabase } from '../src/services/database.js';
+import { ensureYtDlp, getFfmpegPath, getYtDlpVersion } from '../src/services/binaries.js';
+import { resolveQuery } from '../src/services/resolver.js';
+import { cleanTrackQuery, fetchLyrics, getActiveLrcIndex, parseLrc } from '../src/services/lyricsService.js';
+import { generateNowPlayingCard } from '../src/utils/nowPlayingCard.js';
+import { generateMusicStatsCard } from '../src/utils/musicStatsCard.js';
+import { createNoobifyHttpServer } from '../src/web/server.js';
+import { commands } from '../src/commands/index.js';
+import { AUDIO_FILTERS } from '../src/config/constants.js';
+import { parseSeekInput } from '../src/utils/time.js';
+
+// ============================================================================
+// 1. SLASH COMMAND SCHEMA VALIDATION
+// ============================================================================
+test('All 30 slash commands serialize cleanly to valid Discord API JSON', () => {
+  assert.ok(commands.length >= 25, `Expected >=25 commands, got ${commands.length}`);
+  const names = new Set();
+  for (const cmd of commands) {
+    const json = cmd.data.toJSON();
+    assert.ok(json.name && /^[a-z0-9_-]{1,32}$/.test(json.name), `Invalid command name: ${json.name}`);
+    assert.ok(!names.has(json.name), `Duplicate command name: ${json.name}`);
+    names.add(json.name);
+    assert.ok(json.description && json.description.length <= 100, `Invalid description on /${json.name}`);
+  }
+});
+
+// ============================================================================
+// 2. DATABASE: PUBLIC VS PRIVATE PLAYLIST ISOLATION, RENAME, COLLAB & 24/7
+// ============================================================================
+test('SQLite database strictly isolates Private playlists and enables Public collaborative sharing & custom renaming', () => {
+  const testDb = new NoobifyDatabase(':memory:');
+  const guildId = '1301383991861055498';
+  const userA = 'user_rashmina';
+  const userB = 'user_friend';
+
+  // User A creates a Public collaborative playlist and a Private playlist
+  const pub = testDb.createPlaylist({
+    guildId,
+    ownerId: userA,
+    ownerTag: 'Rashmina',
+    name: 'My YouTube Mix',
+    visibility: 'public',
+    collaborative: true,
+  });
+
+  const priv = testDb.createPlaylist({
+    guildId,
+    ownerId: userA,
+    ownerTag: 'Rashmina',
+    name: 'Secret Clutch Vault',
+    visibility: 'private',
+  });
+
+  // Rename public playlist arbitrarily
+  const renamed = testDb.renamePlaylist(pub.id, userA, 'Noobverse Ultimate Mix 2026');
+  assert.equal(renamed.name, 'Noobverse Ultimate Mix 2026');
+
+  // User B CANNOT rename or delete User A's playlists
+  assert.throws(() => testDb.renamePlaylist(pub.id, userB, 'Hacked'), /Only the playlist owner/);
+  assert.throws(() => testDb.deletePlaylist(priv.id, userB), /Only the playlist owner/);
+
+  // User B CANNOT see, resolve, or autocomplete User A's PRIVATE playlist
+  assert.equal(testDb.canViewPlaylist(priv, userB), false);
+  assert.equal(testDb.resolveAccessiblePlaylist(guildId, userB, 'Secret Clutch Vault'), null);
+  assert.equal(testDb.resolveAccessiblePlaylist(guildId, userB, priv.id), null);
+
+  const userBList = testDb.listPlaylists({ guildId, userId: userB, filter: 'all' });
+  assert.equal(userBList.some((p) => p.id === priv.id), false);
+  assert.equal(userBList.some((p) => p.id === pub.id), true);
+
+  const userBAutocomplete = testDb.searchAccessiblePlaylists(guildId, userB, 'Secret', 'view');
+  assert.equal(userBAutocomplete.length, 0);
+
+  // User B CAN find & play the renamed Public playlist AND add the currently playing song to it
+  const foundByB = testDb.resolveAccessiblePlaylist(guildId, userB, 'Noobverse Ultimate Mix 2026');
+  assert.ok(foundByB && foundByB.id === pub.id);
+  testDb.addTracksToPlaylist(
+    pub.id,
+    [{ title: 'Blinding Lights', artist: 'The Weeknd', durationSec: 200, url: 'https://youtu.be/test', source: 'youtube' }],
+    userB,
+    'Friend'
+  );
+  assert.equal(testDb.getPlaylistTracks(pub.id).length, 1);
+
+  // User B CANNOT add to User A's Private playlist
+  assert.throws(
+    () => testDb.addTracksToPlaylist(priv.id, [{ title: 'Song', url: 'https://youtu.be/1' }], userB, 'Friend'),
+    /do not have permission/
+  );
+
+  // 24/7 Guild settings persistence
+  testDb.updateGuildSettings(guildId, { mode_247: 1, voice_channel_id_247: 'vc_999' });
+  const active247 = testDb.getAll247Guilds();
+  assert.equal(active247.length, 1);
+  assert.equal(active247[0].voice_channel_id_247, 'vc_999');
+
+  // Public Web API query strictly excludes Private playlists
+  const webPublic = testDb.getPublicPlaylistsForWeb(guildId);
+  assert.equal(webPublic.length, 1);
+  assert.equal(webPublic[0].id, pub.id);
+
+  testDb.close();
+});
+
+// ============================================================================
+// 3. BINARIES (ffmpeg-static + auto-bootstrapped yt-dlp) & FFMPEG PCM STREAM
+// ============================================================================
+test('FFmpeg binary resolves and emits real 48kHz stereo PCM audio with studio filters', async () => {
+  const ffmpeg = getFfmpegPath();
+  assert.ok(ffmpeg && (ffmpeg === 'ffmpeg' || fs.existsSync(ffmpeg)), `FFmpeg path invalid: ${ffmpeg}`);
+
+  // Generate 0.3s synthetic sine wave through our actual Bass Boost + Nightcore filtergraphs!
+  const filterAf = AUDIO_FILTERS.nightcore.ffmpegAf;
+  const bytes = await new Promise((resolve, reject) => {
+    const proc = spawn(
+      ffmpeg,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:duration=0.3',
+        '-af',
+        filterAf,
+        '-f',
+        's16le',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        'pipe:1',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    let total = 0;
+    proc.stdout.on('data', (chunk) => {
+      total += chunk.length;
+    });
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      if (code !== 0) reject(new Error(`FFmpeg exited with code ${code}`));
+      else resolve(total);
+    });
+  });
+
+  assert.ok(bytes > 10000, `Expected >10KB raw PCM bytes, got ${bytes}`);
+});
+
+test('yt-dlp standalone binary bootstraps cleanly and reports version', async () => {
+  const ytdlpPath = await ensureYtDlp();
+  assert.ok(ytdlpPath);
+  const version = await getYtDlpVersion(ytdlpPath);
+  assert.ok(/^\d{4}\.\d{2}\.\d{2}/.test(version), `Unexpected yt-dlp version: ${version}`);
+});
+
+// ============================================================================
+// 4. UNIVERSAL MULTI-SOURCE RESOLVER (Words, YouTube, Spotify, Radio, Direct)
+// ============================================================================
+test('Resolver handles plain search word, Radio preset, and Direct MP3 URL', async () => {
+  const wordRes = await resolveQuery('Rick Astley Never Gonna Give You Up');
+  assert.ok(wordRes.tracks.length === 1);
+  assert.equal(wordRes.source, 'youtube');
+  assert.ok(wordRes.tracks[0].url.includes('youtube.com'));
+
+  const radioRes = await resolveQuery('radio:synthwave');
+  assert.equal(radioRes.source, 'radio');
+  assert.equal(radioRes.tracks[0].isLive, true);
+  assert.equal(radioRes.tracks[0].isDirect, true);
+
+  const directRes = await resolveQuery('https://example.com/audio/clutch-theme.mp3');
+  assert.equal(directRes.source, 'direct');
+  assert.equal(directRes.tracks[0].title, 'clutch-theme');
+});
+
+test('Resolver extracts real Spotify track metadata with ZERO API keys', async () => {
+  const sp = await resolveQuery('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT');
+  assert.equal(sp.source, 'spotify');
+  assert.equal(sp.tracks.length, 1);
+  assert.ok(sp.tracks[0].title.toLowerCase().includes('never gonna give you up'));
+  assert.ok(sp.tracks[0].streamQuery.length > 5);
+});
+
+// ============================================================================
+// 5. LIVE SYNCED LYRICS ENGINE (Title Cleaner, LRC Parser, LRCLIB.net Live Fetch)
+// ============================================================================
+test('Lyrics engine cleans YouTube titles, parses LRC timestamps, and fetches real synced lyrics from LRCLIB.net', async () => {
+  const cleaned = cleanTrackQuery('The Weeknd - Blinding Lights (Official Video) [4K]', 'The Weeknd - Topic');
+  assert.equal(cleaned.artist, 'The Weeknd');
+  assert.equal(cleaned.title, 'Blinding Lights');
+
+  const sampleLrc = '[00:10.00] Line one\n[00:25.50] Line two\n[00:40.00] Line three';
+  const parsed = parseLrc(sampleLrc);
+  assert.equal(parsed.length, 3);
+  assert.equal(getActiveLrcIndex(parsed, 15000), 0);
+  assert.equal(getActiveLrcIndex(parsed, 26000), 1);
+  assert.equal(getActiveLrcIndex(parsed, 45000), 2);
+
+  // Seek input parser check
+  assert.equal(parseSeekInput('1:30'), 90);
+  assert.equal(parseSeekInput('+15', 30), 45);
+  assert.equal(parseSeekInput('-10', 30), 20);
+
+  // Live LRCLIB.net fetch
+  const live = await fetchLyrics('Blinding Lights', 'The Weeknd', 200);
+  assert.equal(live.found, true);
+  assert.ok(live.syncedLines.length > 5 || live.plainLines.length > 5, 'Expected real lyrics lines');
+});
+
+// ============================================================================
+// 6. HIGH-DPI VISUAL HUD CARDS (@resvg/resvg-js PNG MAGIC BYTES)
+// ============================================================================
+test('Now Playing HUD Card and Noobify Wrapped Stats Card render valid PNG buffers', async () => {
+  const npPng = await generateNowPlayingCard({
+    track: {
+      title: 'Blinding Lights (Noobverse Mix)',
+      artist: 'The Weeknd',
+      durationSec: 200,
+      source: 'spotify',
+      requestedBy: { tag: 'Rashmina' },
+    },
+    currentMs: 65000,
+    volume: 120,
+    filterKey: 'bassboost',
+    loopMode: 'queue',
+    mode247: true,
+    autoplay: true,
+    queueLength: 14,
+  });
+
+  assert.ok(Buffer.isBuffer(npPng) && npPng.length > 5000);
+  assert.deepEqual([...npPng.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'Invalid PNG magic header on Now Playing card');
+
+  const statsPng = await generateMusicStatsCard({
+    displayName: 'Rashmina',
+    avatarUrl: null,
+    stats: {
+      totalMinutes: 842,
+      totalTracks: 194,
+      totalPlaylists: 6,
+      publicPlaylists: 4,
+      totalPlaylistPlays: 58,
+      topTracks: [{ title: 'Blinding Lights', artist: 'The Weeknd', plays: 12 }],
+      topArtists: [{ artist: 'The Weeknd', plays: 24 }],
+    },
+  });
+
+  assert.ok(Buffer.isBuffer(statsPng) && statsPng.length > 5000);
+  assert.deepEqual([...statsPng.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'Invalid PNG magic header on Stats card');
+});
+
+// ============================================================================
+// 7. WEB API SERVER (/api/health & Public-Only Playlist Endpoint)
+// ============================================================================
+test('Embedded HTTP API serves /api/health and strictly excludes private playlists on /api/playlists/public', async () => {
+  const memDb = new NoobifyDatabase(':memory:');
+  memDb.createPlaylist({
+    guildId: 'g1',
+    ownerId: 'u1',
+    ownerTag: 'Rashmina',
+    name: 'Public Bangers',
+    visibility: 'public',
+  });
+  const priv = memDb.createPlaylist({
+    guildId: 'g1',
+    ownerId: 'u1',
+    ownerTag: 'Rashmina',
+    name: 'Top Secret Private',
+    visibility: 'private',
+  });
+
+  const server = createNoobifyHttpServer(null, memDb);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const hRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(hRes.status, 200);
+    const hJson = await hRes.json();
+    assert.equal(hJson.status, 'ok');
+    assert.equal(hJson.daveVoiceReady, true);
+
+    const pRes = await fetch(`http://127.0.0.1:${port}/api/playlists/public`);
+    assert.equal(pRes.status, 200);
+    const pJson = await pRes.json();
+    assert.equal(pJson.playlists.length, 1);
+    assert.equal(pJson.playlists[0].name, 'Public Bangers');
+
+    // Requesting a private playlist ID directly MUST return 404
+    const privRes = await fetch(`http://127.0.0.1:${port}/api/playlists/public/${priv.id}`);
+    assert.equal(privRes.status, 404);
+  } finally {
+    server.close();
+    memDb.close();
+  }
+});

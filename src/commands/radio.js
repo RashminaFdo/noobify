@@ -8,7 +8,7 @@ import { checkSameVoiceChannel } from '../utils/permissions.js';
 export const radioCommand = {
   data: new SlashCommandBuilder()
     .setName('radio')
-    .setDescription('Tune into 10 built-in 100% free 24/7 live radio stations (Lofi, Synthwave, Phonk, Gaming EDM & more)!')
+    .setDescription('Tune into 10 free 24/7 live radio stations (Lofi, Synthwave, Phonk, Gaming EDM & more)!')
     .addStringOption((opt) =>
       opt
         .setName('station')

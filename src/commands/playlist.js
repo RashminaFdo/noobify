@@ -40,7 +40,7 @@ export const playlistCommand = {
     .addSubcommand((sub) =>
       sub
         .setName('import')
-        .setDescription('Import ANY YouTube Mix, YT Playlist, Spotify Playlist/Album, Apple/Deezer/SoundCloud link & give it any name!')
+        .setDescription('Import any YouTube Mix, YT Playlist, Spotify, Apple, Deezer, or SoundCloud link & rename it!')
         .addStringOption((o) =>
           o.setName('link').setDescription('YouTube Mix, YouTube Playlist, Spotify, Apple Music, Deezer, or SoundCloud URL').setRequired(true)
         )
