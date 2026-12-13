@@ -27,6 +27,7 @@ export class LiveHudController {
     this.ticker = null;
     this.isUpdating = false;
     this.pendingRefresh = false;
+    this.pendingMoveToBottomChannelId = null;
     this.lastVoiceStatusAt = 0;
     this.lastVoiceStatusText = '';
     this.cachedCardKey = null;
@@ -45,17 +46,17 @@ export class LiveHudController {
 
   /**
    * Keeps the single Live Player HUD pinned at the very bottom of Voice Chat
-   * whenever members chat inside the Voice Channel (debounced to avoid spam).
+   * after every message, slash command, or interface button click (silent & debounced).
    */
-  scheduleBumpToBottom(channelId) {
-    if (!this.player.current || !channelId) return;
+  scheduleBumpToBottom(channelId, delayMs = 1200) {
+    if (!channelId || (!this.player.current && !this.vcSlot.message)) return;
     if (this.bumpTimer) clearTimeout(this.bumpTimer);
     this.bumpTimer = setTimeout(() => {
       this.bumpTimer = null;
-      if (this.player.current) {
+      if (this.player.current || this.vcSlot.message) {
         this.refresh({ moveToBottomChannelId: channelId }).catch(() => {});
       }
-    }, 2500);
+    }, delayMs);
   }
 
   stopTicker() {
@@ -148,12 +149,24 @@ export class LiveHudController {
     const channel = await this.player.client.channels.fetch(targetChannelId).catch(() => null);
     if (!channel || !channel.isTextBased()) return;
 
-    // When idle/finished while still in voice: NEVER vanish! Update in-place to Standby HUD.
+    // When idle/finished while still in voice: NEVER vanish! Keep Standby HUD (and bump to bottom if requested).
     if (!this.player.current) {
       if (slot.message) {
-        await slot.message.edit(buildStandbyHudPayload(this.player)).catch(() => {
-          slot.message = null;
-        });
+        if (moveToBottom) {
+          await this.deleteSlotMessage(slot);
+          try {
+            slot.message = await channel.send({
+              ...buildStandbyHudPayload(this.player),
+              flags: MessageFlags.SuppressNotifications,
+            });
+          } catch {
+            // ignore missing permissions
+          }
+        } else {
+          await slot.message.edit(buildStandbyHudPayload(this.player)).catch(() => {
+            slot.message = null;
+          });
+        }
         slot.trackKey = null;
         slot.hasCard = false;
       }
@@ -257,6 +270,9 @@ export class LiveHudController {
   async refresh({ forceCard = false, moveToBottomChannelId = null, forceVoiceStatus = false } = {}) {
     if (this.isUpdating) {
       this.pendingRefresh = true;
+      if (moveToBottomChannelId) {
+        this.pendingMoveToBottomChannelId = moveToBottomChannelId;
+      }
       return;
     }
     this.isUpdating = true;
@@ -301,7 +317,12 @@ export class LiveHudController {
       this.isUpdating = false;
       if (this.pendingRefresh) {
         this.pendingRefresh = false;
-        setTimeout(() => this.refresh().catch(() => {}), 350);
+        const nextMoveChannelId = this.pendingMoveToBottomChannelId;
+        this.pendingMoveToBottomChannelId = null;
+        setTimeout(
+          () => this.refresh({ moveToBottomChannelId: nextMoveChannelId }).catch(() => {}),
+          350
+        );
       }
     }
   }

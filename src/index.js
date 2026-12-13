@@ -88,16 +88,30 @@ function createBotClient(withMessageContent = true) {
 
       const player = playerManager.get(message.guild.id);
       if (
-        player?.current &&
+        player &&
         player.voiceChannelId &&
-        message.channelId === player.voiceChannelId
+        message.channelId === player.voiceChannelId &&
+        (player.current || player.hud.vcSlot.message)
       ) {
-        player.hud.scheduleBumpToBottom(message.channelId);
+        player.hud.scheduleBumpToBottom(message.channelId, 1200);
       }
     } catch (err) {
       console.error('[MessageCreate] Error:', err.message);
     }
   });
+
+  const bumpVcHudAfterInteraction = (interaction) => {
+    if (!interaction.guildId || !interaction.channelId) return;
+    const player = playerManager.get(interaction.guildId);
+    if (
+      player &&
+      player.voiceChannelId &&
+      interaction.channelId === player.voiceChannelId &&
+      (player.current || player.hud.vcSlot.message)
+    ) {
+      player.hud.scheduleBumpToBottom(interaction.channelId, 700);
+    }
+  };
 
   // Slash commands, Autocomplete, Buttons, Selects & Modals
   client.on(Events.InteractionCreate, async (interaction) => {
@@ -112,16 +126,19 @@ function createBotClient(withMessageContent = true) {
 
       if (interaction.isButton()) {
         await handleButtonInteraction(interaction);
+        bumpVcHudAfterInteraction(interaction);
         return;
       }
 
       if (interaction.isStringSelectMenu()) {
         await handleSelectMenuInteraction(interaction);
+        bumpVcHudAfterInteraction(interaction);
         return;
       }
 
       if (interaction.isModalSubmit()) {
         await handleModalInteraction(interaction);
+        bumpVcHudAfterInteraction(interaction);
         return;
       }
 
@@ -130,6 +147,7 @@ function createBotClient(withMessageContent = true) {
       const cmd = client.commands.get(interaction.commandName);
       if (!cmd) return;
       await cmd.execute(interaction);
+      bumpVcHudAfterInteraction(interaction);
     } catch (err) {
       console.error(`[Noobify] Interaction error:`, err);
       const reply = {
