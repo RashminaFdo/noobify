@@ -5,6 +5,7 @@ import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath, getMasterCookiesPath } 
 import { resolvePlayableUrl } from './resolver.js';
 import { resolveFastDirectStream } from './fastAudioEngine.js';
 import { extractVideoId, openInnertubeAudioStream } from './youtubeAuth.js';
+import { notifyCookiesExpired } from './cookieAlerts.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
 
 const FRAME_BYTES = 4; // 48kHz stereo 16-bit signed LE = 2 channels * 2 bytes
@@ -443,6 +444,7 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
     } else {
       // Primary YouTube Engine: In-process youtubei.js TV OAuth2 / Innertube (<1s, zero yt-dlp overhead!)
       let innertubeErr = '';
+      let innertubeBotCheck = false;
       const videoId = track.source === 'youtube' ? extractVideoId(playableUrl) || extractVideoId(track.url) : null;
       if (videoId) {
         const ytStream = await openInnertubeAudioStream(videoId, { preflightMs: 7000 });
@@ -468,13 +470,16 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
           decoderProc.stdin.on('error', () => {});
         } else {
           innertubeErr = ytStream.error || '';
+          innertubeBotCheck = Boolean(ytStream.botCheck);
         }
       }
 
       // Secondary Fallback: yt-dlp (with read-only protected temp cookies.txt if present)
       if (!decoderProc) {
         const hasCookies = Boolean(getMasterCookiesPath());
-        const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 12000);
+        const ytdlpCheck = innertubeBotCheck
+          ? { ok: false, error: 'ERROR: Sign in to confirm you\u2019re not a bot' }
+          : await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 12000);
 
         if (ytdlpCheck.ok) {
           const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
@@ -501,9 +506,32 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
             innertubeErr.slice(0, 140) ||
             'Track unavailable on YouTube right now.';
           const needsAuthHint = /sign in|not a bot|login|cookie|403/i.test(`${rawReason} ${innertubeErr}`)
-            ? ' Run `/setup yt-login` once to link permanent YouTube 24/7 OAuth2.'
+            ? ' YouTube cookies expired \u2014 a moderator was notified to refresh them.'
             : '';
-          throw new Error(`Playback error for "${track.title}": ${rawReason}${needsAuthHint}`);
+          const isBotCheck = innertubeBotCheck || /sign in|not a bot/i.test(`${rawReason} ${innertubeErr}`);
+          if (isBotCheck) {
+            notifyCookiesExpired().catch(() => {});
+            // Exact studio / SoundCloud match while cookies are expired (never covers or remixes)
+            const variantRe = /\b(cover|karaoke|instrumental|remix|nightcore|slowed|reverb|8d|sped up|live|acoustic|mashup)\b/i;
+            if (!track.isLive && !variantRe.test(track.title || '')) {
+              const probe = {
+                title: track.title,
+                artist: track.artist,
+                durationSec: track.durationSec,
+                streamQuery: track.streamQuery,
+                thumbnail: track.thumbnail,
+              };
+              const alt = await resolveFastDirectStream(probe, { strict: true }).catch(() => null);
+              if (alt?.url) {
+                console.log(`[StreamFactory] Cookies expired — playing "${track.title}" from ${alt.source}.`);
+                decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, alt.url, seekSec, false);
+                processes.push(decoderProc);
+              }
+            }
+          }
+          if (!decoderProc) {
+            throw new Error(`Playback error for "${track.title}": ${rawReason}${needsAuthHint}`);
+          }
         }
       }
     }
