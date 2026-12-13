@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
 import { getFfmpegPath } from '../services/binaries.js';
+import { getYouTubeAuthStatus, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_PUBLIC_DIR = path.resolve(__dirname, '../../web/public');
@@ -50,6 +51,7 @@ export function createNoobifyHttpServer(client = null, database = db) {
     // API ROUTES
     // -----------------------------------------------------------------------
     if (pathname === '/api/health') {
+      const ytAuth = getYouTubeAuthStatus();
       return sendJson(res, 200, {
         status: 'ok',
         name: 'Noobify',
@@ -61,7 +63,34 @@ export function createNoobifyHttpServer(client = null, database = db) {
         activePlayers: playerManager.getAllStatuses().length,
         ffmpegReady: Boolean(getFfmpegPath()),
         daveVoiceReady: true,
+        ytOAuthReady: ytAuth.oauthConnected,
       });
+    }
+
+    // Loopback-only internal trigger to generate a live YouTube TV OAuth2 device code
+    if (pathname === '/internal/yt-login' && req.method === 'POST') {
+      const remoteAddr = req.socket?.remoteAddress || '';
+      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        return sendJson(res, 403, { error: 'Forbidden: loopback access only.' });
+      }
+      const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
+      startYouTubeDeviceLogin({ force })
+        .then((result) => {
+          if (result.alreadyLoggedIn) {
+            return sendJson(res, 200, { status: 'already_linked' });
+          }
+          return sendJson(res, 200, {
+            status: 'pending',
+            verificationUrl: result.verificationUrl,
+            userCode: result.userCode,
+            expiresIn: result.expiresIn,
+          });
+        })
+        .catch((err) => {
+          return sendJson(res, 500, { error: err?.message || 'Failed to start YouTube OAuth2 device login.' });
+        });
+      return;
     }
 
     if (pathname === '/api/status') {

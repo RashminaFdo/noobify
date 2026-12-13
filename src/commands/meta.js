@@ -5,6 +5,7 @@ import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, Me
 import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { buildIdleRequestBanner } from '../services/requestChannel.js';
+import { getYouTubeAuthStatus, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
 import { buildErrorEmbed, buildInfoEmbed, buildSuccessEmbed } from '../utils/embeds.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -44,6 +45,19 @@ export const setupCommand = {
         .setDescription('Toggle automatic Now Playing HUD cards on track change')
         .addBooleanOption((o) => o.setName('enabled').setDescription('Announce each track?').setRequired(true))
     )
+    .addSubcommand((sub) =>
+      sub
+        .setName('yt-login')
+        .setDescription('Link permanent YouTube 24/7 TV OAuth2 login (never expires like cookies!)')
+        .addBooleanOption((o) =>
+          o.setName('force').setDescription('Force re-linking even if already connected')
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('yt-status')
+        .setDescription('Check YouTube 24/7 OAuth2 & cookies.txt authentication status')
+    )
     .addSubcommand((sub) => sub.setName('status').setDescription('View all current Noobify server settings')),
 
   async execute(interaction) {
@@ -52,6 +66,7 @@ export const setupCommand = {
 
     if (sub === 'status') {
       const s = db.getGuildSettings(guildId);
+      const ytAuth = getYouTubeAuthStatus();
       const embed = buildInfoEmbed(
         '⚙️ Noobify Server Configuration',
         `• **24/7 Mode:** ${s.mode_247 ? `🟢 ON (<#${s.voice_channel_id_247}>)` : '⚪ OFF'}\n` +
@@ -60,10 +75,79 @@ export const setupCommand = {
           `• **Request Hub Channel:** ${s.request_channel_id ? `<#${s.request_channel_id}>` : 'Not configured'}\n` +
           `• **DJ Role:** ${s.dj_role_id ? `<@&${s.dj_role_id}>` : 'Everyone'}\n` +
           `• **Vote-Skip:** ${s.vote_skip_enabled ? '🟢 ON' : '⚪ OFF'}\n` +
-          `• **Track Announcements:** ${s.announce_tracks ? '🟢 ON' : '⚪ OFF'}`,
+          `• **Track Announcements:** ${s.announce_tracks ? '🟢 ON' : '⚪ OFF'}\n` +
+          `• **YouTube 24/7 OAuth2:** ${ytAuth.oauthConnected ? '🟢 Linked Permanently' : '🟡 Not linked (run `/setup yt-login`)'}`,
         BRAND.COLORS.CYAN
       );
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
+
+    if (sub === 'yt-status') {
+      const ytAuth = getYouTubeAuthStatus();
+      const embed = buildInfoEmbed(
+        '🔐 YouTube 24/7 Playback Auth Status',
+        `• **Permanent TV OAuth2:** ${ytAuth.oauthConnected ? '🟢 **Linked & Auto-Refreshing**' : '🔴 **Not linked** — run `/setup yt-login`'}\n` +
+          `• **Fallback cookies.txt (read-only protected):** ${ytAuth.cookiesFilePresent ? '🟢 Present' : '⚪ Not configured'}\n\n` +
+          `*TV OAuth2 uses an official Google refresh token stored locally in \`data/yt-oauth\`, so it never breaks when you browse YouTube on your PC or phone.*`,
+        ytAuth.oauthConnected ? BRAND.COLORS.GREEN : BRAND.COLORS.CYAN
+      );
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+    }
+
+    if (sub === 'yt-login') {
+      const force = interaction.options.getBoolean('force') || false;
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const result = await startYouTubeDeviceLogin({
+          force,
+          onSuccess: async () => {
+            try {
+              await interaction.editReply({
+                embeds: [
+                  buildSuccessEmbed(
+                    '✅ **YouTube 24/7 OAuth2 Linked Permanently!**\nNoobify will now auto-refresh its token forever — YouTube mixes & tracks will play directly in <1s with zero bot-checks!'
+                  ),
+                ],
+              });
+            } catch {
+              // interaction token may have expired after 15m; credentials are still saved!
+            }
+          },
+          onError: async (err) => {
+            try {
+              await interaction.editReply({
+                embeds: [buildErrorEmbed(`YouTube OAuth2 login failed: ${err?.message || err}`)],
+              });
+            } catch {
+              // ignore
+            }
+          },
+        });
+
+        if (result.alreadyLoggedIn) {
+          return interaction.editReply({
+            embeds: [
+              buildSuccessEmbed(
+                '✅ YouTube 24/7 OAuth2 is **already linked**! Pass `force: true` if you want to link a different Google account.'
+              ),
+            ],
+          });
+        }
+
+        const embed = buildInfoEmbed(
+          '🔐 Link YouTube 24/7 OAuth2 (One-Time Setup)',
+          `1. Open **${result.verificationUrl}**\n` +
+            `2. Enter this code: **\`${result.userCode}\`**\n` +
+            `3. Sign in *(recommended: use a secondary/burner Google account)* and click **Allow**.\n\n` +
+            `⏳ Waiting for approval... This message will update automatically as soon as you approve!`,
+          BRAND.COLORS.CYAN
+        );
+        return interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        return interaction.editReply({
+          embeds: [buildErrorEmbed(`Could not start YouTube OAuth2 login: ${err.message}`)],
+        });
+      }
     }
 
     if (sub === 'dj-role') {

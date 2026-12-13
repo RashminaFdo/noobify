@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
@@ -140,7 +141,10 @@ export async function getYtDlpVersion(binPath) {
  * Critically passes `--js-runtimes node:<execPath>` so YouTube EJS signature challenges
  * always resolve cleanly using our Node 24 runtime without needing Deno.
  */
-export function getYtDlpCookiesPath() {
+/**
+ * Returns the master Netscape cookies.txt path on disk (read-only source).
+ */
+export function getMasterCookiesPath() {
   if (process.env.YTDLP_COOKIES_PATH && fs.existsSync(process.env.YTDLP_COOKIES_PATH)) {
     return process.env.YTDLP_COOKIES_PATH;
   }
@@ -149,6 +153,22 @@ export function getYtDlpCookiesPath() {
     return defaultCookies;
   }
   return null;
+}
+
+/**
+ * Returns a disposable temp copy of cookies.txt for yt-dlp so yt-dlp's exit-time
+ * cookie jar rewrite NEVER overwrites or strips the master cookies.txt file!
+ */
+export function getYtDlpCookiesPath() {
+  const master = getMasterCookiesPath();
+  if (!master) return null;
+  try {
+    const tmpCopy = path.join(os.tmpdir(), 'noobify-ytdlp-cookies.txt');
+    fs.copyFileSync(master, tmpCopy);
+    return tmpCopy;
+  } catch {
+    return master;
+  }
 }
 
 export function buildYtDlpBaseArgs() {

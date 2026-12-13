@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { createAudioResource, StreamType } from '@discordjs/voice';
-import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath, getYtDlpCookiesPath } from './binaries.js';
+import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath, getMasterCookiesPath } from './binaries.js';
 import { resolvePlayableUrl } from './resolver.js';
 import { resolveFastDirectStream } from './fastAudioEngine.js';
+import { extractVideoId, openInnertubeAudioStream } from './youtubeAuth.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
 
 const FRAME_BYTES = 4; // 48kHz stereo 16-bit signed LE = 2 channels * 2 bytes
@@ -416,6 +417,7 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
   const ffmpegBin = getFfmpegPath();
   const filter = AUDIO_FILTERS[filterKey] || AUDIO_FILTERS.off;
   const processes = [];
+  const extraCleanups = [];
   let decoderProc = null;
 
   // Fast Path 1: Already has directMediaUrl / Radio / Direct MP3
@@ -439,32 +441,66 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
       decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, track.directMediaUrl, seekSec, track.isLive);
       processes.push(decoderProc);
     } else {
-      const hasCookies = Boolean(getYtDlpCookiesPath());
-      const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 12000);
+      // Primary YouTube Engine: In-process youtubei.js TV OAuth2 / Innertube (<1s, zero yt-dlp overhead!)
+      let innertubeErr = '';
+      const videoId = track.source === 'youtube' ? extractVideoId(playableUrl) || extractVideoId(track.url) : null;
+      if (videoId) {
+        const ytStream = await openInnertubeAudioStream(videoId, { preflightMs: 7000 });
+        if (ytStream.ok) {
+          const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
+          if (seekSec > 0 && !track.isLive) {
+            ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
+          }
+          ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
 
-      if (ytdlpCheck.ok) {
-        const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
-        if (seekSec > 0 && !track.isLive) {
-          ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
+          decoderProc = spawn(ffmpegBin, ffmpegArgs, {
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          processes.push(decoderProc);
+          extraCleanups.push(ytStream.cleanup);
+          ytStream.stream.pipe(decoderProc.stdin);
+          ytStream.stream.on('error', () => {});
+          decoderProc.stdin.on('error', () => {});
+        } else {
+          innertubeErr = ytStream.error || '';
         }
-        ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
+      }
 
-        decoderProc = spawn(ffmpegBin, ffmpegArgs, {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        });
-        processes.push(ytdlpCheck.proc, decoderProc);
-        ytdlpCheck.stream.pipe(decoderProc.stdin);
-        ytdlpCheck.stream.on('error', () => {});
-        decoderProc.stdin.on('error', () => {});
-      } else {
-        const cleanReason =
-          (ytdlpCheck.error || '')
-            .split(/\r?\n/)
-            .find((l) => l.includes('ERROR:'))
-            ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
-            ?.slice(0, 140) || 'Track unavailable on YouTube right now.';
-        throw new Error(`Playback error for "${track.title}": ${cleanReason}`);
+      // Secondary Fallback: yt-dlp (with read-only protected temp cookies.txt if present)
+      if (!decoderProc) {
+        const hasCookies = Boolean(getMasterCookiesPath());
+        const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 12000);
+
+        if (ytdlpCheck.ok) {
+          const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
+          if (seekSec > 0 && !track.isLive) {
+            ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
+          }
+          ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
+
+          decoderProc = spawn(ffmpegBin, ffmpegArgs, {
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          processes.push(ytdlpCheck.proc, decoderProc);
+          ytdlpCheck.stream.pipe(decoderProc.stdin);
+          ytdlpCheck.stream.on('error', () => {});
+          decoderProc.stdin.on('error', () => {});
+        } else {
+          const rawReason =
+            (ytdlpCheck.error || '')
+              .split(/\r?\n/)
+              .find((l) => l.includes('ERROR:'))
+              ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
+              ?.slice(0, 140) ||
+            innertubeErr.slice(0, 140) ||
+            'Track unavailable on YouTube right now.';
+          const needsAuthHint = /sign in|not a bot|login|cookie|403/i.test(`${rawReason} ${innertubeErr}`)
+            ? ' Run `/setup yt-login` once to link permanent YouTube 24/7 OAuth2.'
+            : '';
+          throw new Error(`Playback error for "${track.title}": ${rawReason}${needsAuthHint}`);
+        }
       }
     }
   }
@@ -497,6 +533,13 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
     if (cleaned) return;
     cleaned = true;
     filterGraph.destroy();
+    for (const fn of extraCleanups) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
     for (const p of processes) {
       killProc(p);
     }
