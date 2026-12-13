@@ -460,7 +460,11 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
           processes.push(decoderProc);
           extraCleanups.push(ytStream.cleanup);
           ytStream.stream.pipe(decoderProc.stdin);
-          ytStream.stream.on('error', () => {});
+          ytStream.stream.on('error', (err) => {
+            if (err?.name !== 'AbortError') {
+              console.error(`[StreamFactory] YouTube stream error for "${track.title}":`, err.message);
+            }
+          });
           decoderProc.stdin.on('error', () => {});
         } else {
           innertubeErr = ytStream.error || '';

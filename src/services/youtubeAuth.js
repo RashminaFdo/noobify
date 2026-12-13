@@ -25,6 +25,10 @@ const AUTH_COOKIE_NAMES = new Set([
   'LOGIN_INFO',
 ]);
 
+// Web clients enforce YouTube SABR (cutting off adaptive_formats at 1MB / ~48s with HTTP 403).
+// Progressive muxed formats (itag 18) on these clients are non-SABR and stream 100% of the song!
+const SABR_WEB_CLIENTS = new Set(['YTMUSIC', 'WEB', 'MWEB']);
+
 // Register JS evaluator required by youtubei.js v18 for player signature / n-parameter deciphering
 Platform.shim.eval = async (data, env) => {
   if (typeof data?.output === 'string' && data.output.includes('return process(')) {
@@ -467,7 +471,7 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
     { getYt: getAnonInnertube, client: 'WEB_EMBEDDED', label: 'ANON:WEB_EMBEDDED' }
   );
 
-  const CHUNK_SIZE = 524288; // 512 KB bounded chunks
+  const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB bounded chunks (matches youtubei.js FormatUtils)
   let lastError = 'No playable YouTube audio stream returned.';
   let skipRemainingCookieClients = false;
 
@@ -537,13 +541,14 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
         pass.once('error', onDone);
       });
 
-    const pumpReader = async (reader) => {
+    const pumpReader = async (reader, onBytes = null) => {
       currentReader = reader;
       try {
         while (!stopped && !pass.destroyed && !pass.writableEnded) {
           const { value, done } = await reader.read();
           if (done) break;
           if (value && value.byteLength > 0 && !stopped && !pass.destroyed && !pass.writableEnded) {
+            if (onBytes) onBytes(value.byteLength);
             const ok = pass.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
             if (!ok) {
               await waitDrain();
@@ -557,14 +562,110 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
 
     try {
       const info = await yt.getBasicInfo(id, { client });
+      const userAgent =
+        Constants.CLIENTS[client]?.USER_AGENT || Constants.STREAM_HEADERS?.['user-agent'] || 'Mozilla/5.0';
+
+      if (SABR_WEB_CLIENTS.has(client)) {
+        // Non-SABR progressive stream (itag 18) — streams 100% of the track without 1MB 403 cutoffs!
+        const fmt = (info.streaming_data?.formats || []).find(
+          (f) => f.has_audio && (f.url || f.signature_cipher || f.cipher)
+        );
+        if (!fmt) {
+          throw new Error(`No progressive non-SABR format on ${label}`);
+        }
+        const mediaUrl = await fmt.decipher(yt.session.player);
+        if (!mediaUrl) {
+          throw new Error('No deciphered progressive audio URL');
+        }
+
+        preflightTimer = setTimeout(() => {
+          aborter.abort(new Error(`Innertube (${label}) timed out waiting for audio bytes`));
+        }, preflightMs);
+
+        const firstRes = await fetch(mediaUrl, {
+          headers: { 'User-Agent': userAgent },
+          signal: aborter.signal,
+        });
+        if (!firstRes.ok || !firstRes.body) {
+          throw new Error(`HTTP ${firstRes.status} from ${label}`);
+        }
+
+        const expectedBytes = Number(firstRes.headers.get('content-length')) || 0;
+        const firstReader = firstRes.body.getReader();
+        currentReader = firstReader;
+        let firstChunk = null;
+        while (!stopped) {
+          const { value, done } = await firstReader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            firstChunk = value;
+            break;
+          }
+        }
+
+        clearTimeout(preflightTimer);
+        preflightTimer = null;
+
+        if (!firstChunk) {
+          throw new Error(`Innertube (${label}) stream ended empty`);
+        }
+
+        let receivedBytes = firstChunk.byteLength;
+        pass.write(Buffer.from(firstChunk.buffer, firstChunk.byteOffset, firstChunk.byteLength));
+        pass.once('close', cleanup);
+
+        (async () => {
+          try {
+            await pumpReader(firstReader, (n) => {
+              receivedBytes += n;
+            });
+
+            // Auto-reconnect up to 2 times if the TCP socket ever drops before 100% of the song
+            let resumeAttempts = 0;
+            while (
+              !stopped &&
+              !pass.destroyed &&
+              !pass.writableEnded &&
+              expectedBytes > 0 &&
+              receivedBytes < expectedBytes &&
+              resumeAttempts < 2
+            ) {
+              resumeAttempts++;
+              const resumeRes = await fetch(mediaUrl, {
+                headers: {
+                  'User-Agent': userAgent,
+                  Range: `bytes=${receivedBytes}-`,
+                },
+                signal: aborter.signal,
+              });
+              if (resumeRes.status !== 206 || !resumeRes.body) {
+                break;
+              }
+              await pumpReader(resumeRes.body.getReader(), (n) => {
+                receivedBytes += n;
+              });
+            }
+
+            if (!stopped && !pass.writableEnded && !pass.destroyed) {
+              pass.end();
+            }
+          } catch (err) {
+            if (!stopped && !pass.destroyed) {
+              pass.destroy(err instanceof Error ? err : new Error(String(err)));
+            }
+          }
+        })();
+
+        return { ok: true, stream: pass, client: `${label}:itag${fmt.itag}`, cleanup };
+      }
+
+      // Non-SABR mobile/VR clients (ANDROID_VR, IOS, TV, TV_SIMPLY, WEB_EMBEDDED)
       const fmt = info.chooseFormat({ type: 'audio', quality: 'best', format: 'any' });
       const mediaUrl = await fmt.decipher(yt.session.player);
       if (!mediaUrl) {
         throw new Error('No deciphered audio URL');
       }
 
-      const userAgent =
-        Constants.CLIENTS[client]?.USER_AGENT || Constants.STREAM_HEADERS?.['user-agent'] || 'Mozilla/5.0';
       const totalLen = Number(fmt.content_length) || 0;
       const cpn = info.cpn || '';
 

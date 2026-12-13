@@ -185,6 +185,9 @@ export class GuildPlayer {
 
   enqueue(tracks, { playNext = false, shuffle = false } = {}) {
     const items = Array.isArray(tracks) ? [...tracks] : [tracks];
+    for (const t of items) {
+      delete t._autoResumeCount;
+    }
     if (shuffle && items.length > 1) {
       for (let i = items.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -281,8 +284,27 @@ export class GuildPlayer {
 
   async handleTrackFinished(wasError = false) {
     const finished = this.current;
+    const playedMs = this.getCurrentPlaybackMs();
+    const playedSec = Math.floor(playedMs / 1000);
     this.cleanupCurrentStream();
     liveLyricsController.stop(this.guildId);
+
+    // Guard against unexpected mid-song stream EOF: seamlessly resume from exact timestamp!
+    if (
+      !wasError &&
+      finished &&
+      !finished.isLive &&
+      Number(finished.durationSec) > 30 &&
+      playedSec >= 8 &&
+      playedSec < Number(finished.durationSec) - 15 &&
+      (finished._autoResumeCount || 0) < 2
+    ) {
+      finished._autoResumeCount = (finished._autoResumeCount || 0) + 1;
+      console.warn(
+        `[GuildPlayer ${this.guildId}] Premature EOF at ${playedSec}s/${finished.durationSec}s for "${finished.title}" — auto-resuming (attempt ${finished._autoResumeCount})`
+      );
+      return this.playTrack(finished, playedSec);
+    }
 
     if (finished && !wasError) {
       if (finished.requestedBy?.id && finished.requestedBy.id !== 'autoplay') {
@@ -303,6 +325,7 @@ export class GuildPlayer {
       }
 
       if (this.loopMode === 'track') {
+        delete finished._autoResumeCount;
         return this.playTrack(finished, 0);
       }
 
@@ -310,6 +333,7 @@ export class GuildPlayer {
       if (this.history.length > 50) this.history.pop();
 
       if (this.loopMode === 'queue') {
+        delete finished._autoResumeCount;
         this.queue.push(finished);
       }
     }

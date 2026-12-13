@@ -11,6 +11,7 @@ import {
   extractVideoId,
   getInnertube,
   getYouTubeAuthStatus,
+  openInnertubeAudioStream,
   parseNetscapeCookies,
   saveMasterCookiesTxt,
 } from '../src/services/youtubeAuth.js';
@@ -526,4 +527,33 @@ test('parseNetscapeCookies & saveMasterCookiesTxt validate and persist YouTube c
     else process.env.YTDLP_COOKIES_PATH = prevEnv;
     try { fs.unlinkSync(tmpDest); } catch {}
   }
+});
+
+test('openInnertubeAudioStream streams past the 1MB SABR boundary (>1.5MB) without HTTP 403 cutoff', async () => {
+  const res = await openInnertubeAudioStream('XZ4Nmcre9xI');
+  assert.equal(res.ok, true, `Expected Innertube audio stream to open: ${res.error}`);
+  let totalBytes = 0;
+  let streamErr = null;
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 15000);
+    res.stream.on('data', (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes >= 1600000) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    res.stream.on('error', (err) => {
+      streamErr = err;
+      clearTimeout(timer);
+      resolve();
+    });
+    res.stream.on('end', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+  res.cleanup();
+  assert.equal(streamErr, null, `Unexpected stream error after ${totalBytes} bytes: ${streamErr?.message}`);
+  assert.ok(totalBytes >= 1600000, `Expected >1.5MB continuous audio stream without 1MB SABR cutoff, got ${totalBytes}`);
 });
