@@ -5,7 +5,7 @@ import { ChannelType, EmbedBuilder, PermissionFlagsBits, SlashCommandBuilder, Me
 import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { buildIdleRequestBanner } from '../services/requestChannel.js';
-import { getYouTubeAuthStatus, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
+import { getYouTubeAuthStatus, saveMasterCookiesTxt, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
 import { buildErrorEmbed, buildInfoEmbed, buildSuccessEmbed } from '../utils/embeds.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -55,6 +55,14 @@ export const setupCommand = {
     )
     .addSubcommand((sub) =>
       sub
+        .setName('yt-cookies')
+        .setDescription('Upload cookies.txt (exported from an Incognito youtube.com/robots.txt tab)')
+        .addAttachmentOption((o) =>
+          o.setName('file').setDescription('Your Netscape cookies.txt file').setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
         .setName('yt-status')
         .setDescription('Check YouTube 24/7 OAuth2 & cookies.txt authentication status')
     )
@@ -82,14 +90,49 @@ export const setupCommand = {
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
     }
 
+    if (sub === 'yt-cookies') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const attachment = interaction.options.getAttachment('file', true);
+        if (attachment.size > 512 * 1024) {
+          return interaction.editReply({
+            embeds: [buildErrorEmbed('Cookie file is too large (max 512 KB). Upload a Netscape `cookies.txt` file.')],
+          });
+        }
+        const res = await fetch(attachment.url);
+        if (!res.ok) {
+          throw new Error(`Failed to download attachment (HTTP ${res.status})`);
+        }
+        const text = await res.text();
+        const saved = saveMasterCookiesTxt(text);
+        return interaction.editReply({
+          embeds: [
+            buildSuccessEmbed(
+              `✅ **Saved ${saved.cookieCount} YouTube cookies (read-only protected) & hot-reloaded!**\n` +
+                `Noobify will never overwrite this file, so if you exported it from an Incognito \`youtube.com/robots.txt\` tab and closed the window, it will stay valid long-term.`
+            ),
+          ],
+        });
+      } catch (err) {
+        return interaction.editReply({
+          embeds: [buildErrorEmbed(`Could not save cookies.txt: ${err.message}`)],
+        });
+      }
+    }
+
     if (sub === 'yt-status') {
       const ytAuth = getYouTubeAuthStatus();
+      const cookiesSummary = ytAuth.cookiesAuthValid
+        ? `🟢 **Valid Auth Cookies (${ytAuth.cookieCount} cookies, read-only protected)**`
+        : ytAuth.cookiesFilePresent
+          ? `🟡 **Present but missing login cookies (${ytAuth.cookieCount} cookies)** — run \`/setup yt-cookies\``
+          : '🔴 **Not configured** — run `/setup yt-cookies`';
       const embed = buildInfoEmbed(
         '🔐 YouTube 24/7 Playback Auth Status',
-        `• **Permanent TV OAuth2:** ${ytAuth.oauthConnected ? '🟢 **Linked & Auto-Refreshing**' : '🔴 **Not linked** — run `/setup yt-login`'}\n` +
-          `• **Fallback cookies.txt (read-only protected):** ${ytAuth.cookiesFilePresent ? '🟢 Present' : '⚪ Not configured'}\n\n` +
-          `*TV OAuth2 uses an official Google refresh token stored locally in \`data/yt-oauth\`, so it never breaks when you browse YouTube on your PC or phone.*`,
-        ytAuth.oauthConnected ? BRAND.COLORS.GREEN : BRAND.COLORS.CYAN
+        `• **YouTube Cookies (Primary for Cloud VM):** ${cookiesSummary}\n` +
+          `• **TV OAuth2 Session:** ${ytAuth.oauthConnected ? '🟢 Linked' : '⚪ Not linked'}\n\n` +
+          `*Tip: Export \`cookies.txt\` from an Incognito \`https://www.youtube.com/robots.txt\` tab (secondary Google account), close the Incognito window immediately, and upload via \`/setup yt-cookies\`.*`,
+        ytAuth.cookiesAuthValid ? BRAND.COLORS.GREEN : BRAND.COLORS.CYAN
       );
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
     }

@@ -7,7 +7,13 @@ import { spawn } from 'node:child_process';
 
 import { NoobifyDatabase } from '../src/services/database.js';
 import { ensureYtDlp, getFfmpegPath, getMasterCookiesPath, getYtDlpCookiesPath, getYtDlpVersion } from '../src/services/binaries.js';
-import { extractVideoId, getInnertube, getYouTubeAuthStatus } from '../src/services/youtubeAuth.js';
+import {
+  extractVideoId,
+  getInnertube,
+  getYouTubeAuthStatus,
+  parseNetscapeCookies,
+  saveMasterCookiesTxt,
+} from '../src/services/youtubeAuth.js';
 import { resolveQuery } from '../src/services/resolver.js';
 import { fastAutocomplete } from '../src/services/fastAudioEngine.js';
 import { createTrackResource, LivePcmFilterGraph } from '../src/services/streamFactory.js';
@@ -488,5 +494,36 @@ test('getYtDlpCookiesPath returns a disposable temp copy so yt-dlp never overwri
     if (prevEnv === undefined) delete process.env.YTDLP_COOKIES_PATH;
     else process.env.YTDLP_COOKIES_PATH = prevEnv;
     try { fs.unlinkSync(tmpMaster); } catch {}
+  }
+});
+
+test('parseNetscapeCookies & saveMasterCookiesTxt validate and persist YouTube cookies cleanly', () => {
+  const validSample = [
+    '# Netscape HTTP Cookie File',
+    '.youtube.com\tTRUE\t/\tTRUE\t1812629571\tSAPISID\tTEST_SAPISID_VALUE',
+    '.youtube.com\tTRUE\t/\tTRUE\t1812629571\t__Secure-1PSID\tTEST_PSID_VALUE',
+    '.example.com\tTRUE\t/\tTRUE\t1812629571\tIGNORE_ME\t123',
+  ].join('\n');
+
+  const parsed = parseNetscapeCookies(validSample);
+  assert.equal(parsed.cookieCount, 2);
+  assert.equal(parsed.hasAuthCookies, true);
+  assert.ok(parsed.cookieHeader.includes('SAPISID=TEST_SAPISID_VALUE'));
+  assert.ok(!parsed.cookieHeader.includes('IGNORE_ME'));
+
+  const tmpDest = path.join(os.tmpdir(), `noobify-saved-cookies-${Date.now()}.txt`);
+  const prevEnv = process.env.YTDLP_COOKIES_PATH;
+  process.env.YTDLP_COOKIES_PATH = tmpDest;
+  try {
+    const saved = saveMasterCookiesTxt(validSample);
+    assert.equal(saved.cookieCount, 2);
+    assert.equal(saved.hasAuthCookies, true);
+    assert.equal(fs.readFileSync(tmpDest, 'utf8'), validSample);
+
+    assert.throws(() => saveMasterCookiesTxt('not a valid cookie file'), /Invalid or unauthenticated/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.YTDLP_COOKIES_PATH;
+    else process.env.YTDLP_COOKIES_PATH = prevEnv;
+    try { fs.unlinkSync(tmpDest); } catch {}
   }
 });

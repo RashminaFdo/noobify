@@ -2,14 +2,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
-import { Constants, Innertube, Log, Platform, UniversalCache } from 'youtubei.js';
+import { ClientType, Constants, Innertube, Log, Platform, UniversalCache } from 'youtubei.js';
+import { getMasterCookiesPath } from './binaries.js';
 
 Log.setLevel(Log.Level.NONE);
+
+// Keep TV client version fresh
+if (Constants.CLIENTS?.TV) {
+  Constants.CLIENTS.TV.VERSION = '7.20261209.18.00';
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const OAUTH_CACHE_DIR = path.resolve(__dirname, '../../data/yt-oauth');
 const OAUTH_CRED_FILE = path.join(OAUTH_CACHE_DIR, 'youtubei_oauth_credentials');
 const DEFAULT_COOKIES_FILE = path.resolve(__dirname, '../../cookies.txt');
+
+const AUTH_COOKIE_NAMES = new Set([
+  'SAPISID',
+  '__Secure-1PAPISID',
+  '__Secure-3PAPISID',
+  '__Secure-1PSID',
+  'LOGIN_INFO',
+]);
 
 // Register JS evaluator required by youtubei.js v18 for player signature / n-parameter deciphering
 Platform.shim.eval = async (data, env) => {
@@ -28,9 +42,88 @@ Platform.shim.eval = async (data, env) => {
   return new Function(code)();
 };
 
-let innertubeInstance = null;
-let innertubePromise = null;
+// Isolated singletons so TV OAuth2 Bearer headers NEVER pollute non-TV clients!
+let tvInnertubeInstance = null;
+let tvInnertubePromise = null;
 let oauthLoggedIn = false;
+
+let anonInnertubeInstance = null;
+let anonInnertubePromise = null;
+
+let cookieInnertubeInstance = null;
+let cookieInnertubePromise = null;
+let cookieFileMtimeMs = 0;
+
+/**
+ * Parses Netscape cookies.txt format into an HTTP Cookie header for YouTube.
+ */
+export function parseNetscapeCookies(rawText) {
+  if (!rawText || typeof rawText !== 'string') {
+    return { cookieHeader: '', cookieCount: 0, hasAuthCookies: false };
+  }
+  const map = new Map();
+  for (const line of rawText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Allow #HttpOnly_ prefix used by some Netscape cookie exporters
+    const cleaned = trimmed.startsWith('#HttpOnly_') ? trimmed.slice('#HttpOnly_'.length) : trimmed;
+    if (cleaned.startsWith('#')) continue;
+    const cols = cleaned.split('\t');
+    if (cols.length < 7) continue;
+    const domain = (cols[0] || '').toLowerCase();
+    const name = (cols[5] || '').trim();
+    const value = (cols[6] || '').trim();
+    if (!name || !value) continue;
+    if (!domain.includes('youtube.com') && !domain.includes('google.com')) continue;
+    map.set(name, value);
+  }
+
+  let hasAuthCookies = false;
+  for (const name of AUTH_COOKIE_NAMES) {
+    if (map.has(name)) {
+      hasAuthCookies = true;
+      break;
+    }
+  }
+
+  const cookieHeader = Array.from(map.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+
+  return {
+    cookieHeader,
+    cookieCount: map.size,
+    hasAuthCookies,
+  };
+}
+
+/**
+ * Validates and saves a Netscape cookies.txt file to disk (0o600),
+ * immediately invalidating the cached cookie Innertube client for instant hot-reload.
+ */
+export function saveMasterCookiesTxt(rawText) {
+  const parsed = parseNetscapeCookies(rawText);
+  if (parsed.cookieCount === 0 || !parsed.hasAuthCookies) {
+    throw new Error(
+      'Invalid or unauthenticated cookies.txt. Make sure you exported YouTube cookies in Netscape format while signed in (from an Incognito https://www.youtube.com/robots.txt tab).'
+    );
+  }
+
+  const targetPath = process.env.YTDLP_COOKIES_PATH || DEFAULT_COOKIES_FILE;
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, rawText, { encoding: 'utf8', mode: 0o600 });
+
+  // Reset cached cookie client so the very next track hot-reloads immediately
+  cookieInnertubeInstance = null;
+  cookieInnertubePromise = null;
+  cookieFileMtimeMs = 0;
+
+  return {
+    cookieCount: parsed.cookieCount,
+    hasAuthCookies: parsed.hasAuthCookies,
+    path: targetPath,
+  };
+}
 
 export function hasCachedOAuthCredentials() {
   try {
@@ -41,34 +134,125 @@ export function hasCachedOAuthCredentials() {
 }
 
 export function getYouTubeAuthStatus() {
-  const cookiesPath =
-    process.env.YTDLP_COOKIES_PATH && fs.existsSync(process.env.YTDLP_COOKIES_PATH)
-      ? process.env.YTDLP_COOKIES_PATH
-      : fs.existsSync(DEFAULT_COOKIES_FILE)
-        ? DEFAULT_COOKIES_FILE
-        : null;
+  const cookiesPath = getMasterCookiesPath();
+  let cookiesAuthValid = false;
+  let cookieCount = 0;
+
+  if (cookiesPath) {
+    try {
+      const raw = fs.readFileSync(cookiesPath, 'utf8');
+      const parsed = parseNetscapeCookies(raw);
+      cookiesAuthValid = parsed.hasAuthCookies;
+      cookieCount = parsed.cookieCount;
+    } catch {
+      // ignore
+    }
+  }
 
   return {
-    oauthConnected: Boolean(oauthLoggedIn || innertubeInstance?.session?.logged_in || hasCachedOAuthCredentials()),
+    oauthConnected: Boolean(oauthLoggedIn || tvInnertubeInstance?.session?.logged_in || hasCachedOAuthCredentials()),
     oauthCacheDir: OAUTH_CACHE_DIR,
     cookiesFilePresent: Boolean(cookiesPath),
+    cookiesAuthValid,
+    cookieCount,
   };
 }
 
 /**
- * Returns the singleton Innertube client backed by persistent UniversalCache in ./data/yt-oauth.
+ * Returns the cookie-authenticated Innertube client backed by master cookies.txt.
+ * Automatically hot-reloads whenever cookies.txt changes on disk (zero restart required!).
+ */
+export async function getCookieInnertube() {
+  const masterPath = getMasterCookiesPath();
+  if (!masterPath) {
+    cookieInnertubeInstance = null;
+    cookieFileMtimeMs = 0;
+    return null;
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(masterPath);
+  } catch {
+    return null;
+  }
+
+  if (cookieInnertubeInstance && cookieFileMtimeMs === stat.mtimeMs) {
+    return cookieInnertubeInstance;
+  }
+  if (cookieInnertubePromise && cookieFileMtimeMs === stat.mtimeMs) {
+    return cookieInnertubePromise;
+  }
+
+  const mtime = stat.mtimeMs;
+  cookieFileMtimeMs = mtime;
+
+  cookieInnertubePromise = (async () => {
+    const raw = fs.readFileSync(masterPath, 'utf8');
+    const parsed = parseNetscapeCookies(raw);
+    if (!parsed.hasAuthCookies) {
+      cookieInnertubeInstance = null;
+      return null;
+    }
+    fs.mkdirSync(OAUTH_CACHE_DIR, { recursive: true });
+    const yt = await Innertube.create({
+      cookie: parsed.cookieHeader,
+      cache: new UniversalCache(true, OAUTH_CACHE_DIR),
+      retrieve_player: true,
+    });
+    cookieInnertubeInstance = yt;
+    return yt;
+  })();
+
+  try {
+    return await cookieInnertubePromise;
+  } catch (err) {
+    console.error('[YouTubeAuth] Cookie Innertube init failed:', err?.message || err);
+    cookieInnertubeInstance = null;
+    return null;
+  } finally {
+    cookieInnertubePromise = null;
+  }
+}
+
+/**
+ * Returns the unauthenticated Innertube client (no Bearer/Cookie headers) for fast ANDROID_VR/IOS playback.
+ */
+export async function getAnonInnertube() {
+  if (anonInnertubeInstance) return anonInnertubeInstance;
+  if (anonInnertubePromise) return anonInnertubePromise;
+
+  fs.mkdirSync(OAUTH_CACHE_DIR, { recursive: true });
+  anonInnertubePromise = Innertube.create({
+    cache: new UniversalCache(true, OAUTH_CACHE_DIR),
+    generate_session_locally: true,
+    retrieve_player: true,
+  }).then((yt) => {
+    anonInnertubeInstance = yt;
+    return yt;
+  });
+
+  try {
+    return await anonInnertubePromise;
+  } finally {
+    anonInnertubePromise = null;
+  }
+}
+
+/**
+ * Returns the TV OAuth2 Innertube client backed by persistent UniversalCache in ./data/yt-oauth.
  * Auto-restores cached OAuth2 credentials on startup without ever blocking if unlinked.
  */
 export async function getInnertube() {
-  if (innertubeInstance) return innertubeInstance;
-  if (innertubePromise) return innertubePromise;
+  if (tvInnertubeInstance) return tvInnertubeInstance;
+  if (tvInnertubePromise) return tvInnertubePromise;
 
-  innertubePromise = (async () => {
+  tvInnertubePromise = (async () => {
     fs.mkdirSync(OAUTH_CACHE_DIR, { recursive: true });
     const cache = new UniversalCache(true, OAUTH_CACHE_DIR);
     const yt = await Innertube.create({
+      client_type: ClientType.TV,
       cache,
-      generate_session_locally: true,
       retrieve_player: true,
     });
 
@@ -102,14 +286,14 @@ export async function getInnertube() {
       }
     }
 
-    innertubeInstance = yt;
+    tvInnertubeInstance = yt;
     return yt;
   })();
 
   try {
-    return await innertubePromise;
+    return await tvInnertubePromise;
   } finally {
-    innertubePromise = null;
+    tvInnertubePromise = null;
   }
 }
 
@@ -244,9 +428,11 @@ export function extractVideoId(urlOrId) {
 }
 
 /**
- * Opens an in-process audio stream for a YouTube video via Innertube (TV OAuth2 when linked,
- * ANDROID_VR / IOS / TV_SIMPLY / WEB_EMBEDDED otherwise) using bounded range requests with
- * the exact client-matched User-Agent so YouTube serves audio bytes in ~250ms with zero 403s.
+ * Opens an in-process audio stream for a YouTube video via isolated Innertube clients:
+ *  1) Cookie-authenticated Innertube (YTMUSIC, WEB, MWEB, TV) if valid cookies.txt is present
+ *  2) TV OAuth2 Innertube (TV) if linked
+ *  3) Unauthenticated Innertube (ANDROID_VR, IOS, TV_SIMPLY, WEB_EMBEDDED)
+ * Uses bounded 512KB range chunks with the exact client-matched User-Agent (<300ms startup!).
  */
 export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } = {}) {
   const id = extractVideoId(videoId);
@@ -254,21 +440,54 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
     return { ok: false, error: 'Invalid YouTube video ID.' };
   }
 
-  let yt;
-  try {
-    yt = await getInnertube();
-  } catch (err) {
-    return { ok: false, error: `Innertube init failed: ${err?.message || err}` };
+  // Lazy attempt descriptors: try fast ANON:ANDROID_VR first (saves account cookies & takes ~250ms),
+  // then lazily initialize cookie-authenticated Innertube only if ANON:ANDROID_VR needs auth!
+  const attempts = [
+    { getYt: getAnonInnertube, client: 'ANDROID_VR', label: 'ANON:ANDROID_VR' },
+    { getYt: getCookieInnertube, client: 'YTMUSIC', label: 'COOKIE:YTMUSIC' },
+    { getYt: getCookieInnertube, client: 'WEB', label: 'COOKIE:WEB' },
+    { getYt: getCookieInnertube, client: 'MWEB', label: 'COOKIE:MWEB' },
+    { getYt: getCookieInnertube, client: 'TV', label: 'COOKIE:TV' },
+  ];
+
+  if (oauthLoggedIn || hasCachedOAuthCredentials()) {
+    attempts.push({
+      getYt: async () => {
+        const tvYt = await getInnertube();
+        return tvYt?.session?.logged_in ? tvYt : null;
+      },
+      client: 'TV',
+      label: 'OAUTH:TV',
+    });
   }
 
-  const loggedIn = Boolean(oauthLoggedIn || yt.session.logged_in);
-  const clients = loggedIn
-    ? ['TV', 'ANDROID_VR', 'IOS', 'TV_SIMPLY', 'WEB_EMBEDDED']
-    : ['ANDROID_VR', 'IOS', 'TV_SIMPLY', 'WEB_EMBEDDED'];
+  attempts.push(
+    { getYt: getAnonInnertube, client: 'IOS', label: 'ANON:IOS' },
+    { getYt: getAnonInnertube, client: 'TV_SIMPLY', label: 'ANON:TV_SIMPLY' },
+    { getYt: getAnonInnertube, client: 'WEB_EMBEDDED', label: 'ANON:WEB_EMBEDDED' }
+  );
+
   const CHUNK_SIZE = 524288; // 512 KB bounded chunks
   let lastError = 'No playable YouTube audio stream returned.';
+  let skipRemainingCookieClients = false;
 
-  for (const client of clients) {
+  for (const { getYt, client, label } of attempts) {
+    if (skipRemainingCookieClients && label.startsWith('COOKIE:')) {
+      continue;
+    }
+
+    let yt = null;
+    try {
+      yt = await getYt();
+    } catch (err) {
+      lastError = err?.message || String(err);
+      if (label.startsWith('COOKIE:')) skipRemainingCookieClients = true;
+      continue;
+    }
+    if (!yt) {
+      if (label.startsWith('COOKIE:')) skipRemainingCookieClients = true;
+      continue;
+    }
     const aborter = new AbortController();
     let stopped = false;
     let preflightTimer = null;
@@ -356,9 +575,8 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
 
       const firstEnd = totalLen > 0 ? Math.min(CHUNK_SIZE - 1, totalLen - 1) : 0;
 
-      // Guard first-chunk preflight with preflightMs timeout
       preflightTimer = setTimeout(() => {
-        aborter.abort(new Error(`Innertube (${client}) timed out waiting for audio bytes`));
+        aborter.abort(new Error(`Innertube (${label}) timed out waiting for audio bytes`));
       }, preflightMs);
 
       const firstRes = await fetch(buildRangeUrl(0, firstEnd), {
@@ -366,7 +584,7 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
         signal: aborter.signal,
       });
       if (!firstRes.ok || !firstRes.body) {
-        throw new Error(`HTTP ${firstRes.status} from ${client}`);
+        throw new Error(`HTTP ${firstRes.status} from ${label}`);
       }
 
       const firstReader = firstRes.body.getReader();
@@ -385,13 +603,12 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
       preflightTimer = null;
 
       if (!firstChunk) {
-        throw new Error(`Innertube (${client}) stream ended empty`);
+        throw new Error(`Innertube (${label}) stream ended empty`);
       }
 
       pass.write(Buffer.from(firstChunk.buffer, firstChunk.byteOffset, firstChunk.byteLength));
       pass.once('close', cleanup);
 
-      // Pump remaining bytes of chunk 0 and all subsequent bounded chunks in background
       (async () => {
         try {
           await pumpReader(firstReader);
@@ -435,10 +652,13 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
         }
       })();
 
-      return { ok: true, stream: pass, client, cleanup };
+      return { ok: true, stream: pass, client: label, cleanup };
     } catch (err) {
       cleanup();
       lastError = err?.message || String(err);
+      if (label.startsWith('COOKIE:') && /sign in|not a bot|login|unavailable|no matching/i.test(lastError)) {
+        skipRemainingCookieClients = true;
+      }
     }
   }
 
