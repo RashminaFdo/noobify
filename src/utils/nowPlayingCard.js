@@ -7,9 +7,17 @@ import { formatDuration, formatTimestampMs, truncate } from './time.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOGO_PATH = path.resolve(__dirname, '../assets/noobify-logo.jpg');
-const NOOBIFY_LOGO_URI = fs.existsSync(LOGO_PATH)
-  ? `data:image/jpeg;base64,${fs.readFileSync(LOGO_PATH).toString('base64')}`
-  : null;
+
+function getLogoDataUri() {
+  try {
+    if (fs.existsSync(LOGO_PATH)) {
+      return `data:image/jpeg;base64,${fs.readFileSync(LOGO_PATH).toString('base64')}`;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 const LINUX_FONT_PATHS = [
   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
@@ -44,7 +52,7 @@ async function fetchImageDataUri(url) {
 }
 
 /**
- * Generates a high-DPI 960x360 Cyber-Neon Noobify "Now Playing" HUD PNG buffer via @resvg/resvg-js.
+ * Generates a crisp, ultra-clean 960x360 Spotify-inspired Now Playing card PNG via @resvg/resvg-js.
  */
 export async function generateNowPlayingCard({
   track,
@@ -57,75 +65,105 @@ export async function generateNowPlayingCard({
   paused = false,
   queueLength = 0,
 }) {
-  const coverUri = (await fetchImageDataUri(track.thumbnail)) || NOOBIFY_LOGO_URI;
+  const coverUri = (await fetchImageDataUri(track.thumbnail)) || getLogoDataUri();
   const sourceInfo = SOURCE_BADGES[track.source] || SOURCE_BADGES.other;
   const filterInfo = AUDIO_FILTERS[filterKey] || AUDIO_FILTERS.off;
 
-  const title = escapeXml(truncate(track.title || 'Unknown Track', 38));
-  const artist = escapeXml(truncate(track.artist || 'Noobverse Audio Engine', 44));
-  const requester = escapeXml(truncate(track.requestedBy?.tag || 'Noobverse Member', 26));
+  const title = escapeXml(truncate(track.title || 'Unknown Track', 34));
+  const artist = escapeXml(truncate(track.artist || 'Noobverse Audio Engine', 42));
+  const requester = escapeXml(truncate(track.requestedBy?.tag || 'Noobverse Member', 24));
 
   const totalSec = Number(track.durationSec || 0);
   const progressRatio = totalSec > 0 ? Math.min(1, Math.max(0, currentMs / (totalSec * 1000))) : 1;
-  const barWidth = 570;
-  const filledWidth = Math.max(12, Math.round(barWidth * progressRatio));
+  const barX = 344;
+  const barWidth = 572;
+  const filledWidth = Math.max(14, Math.round(barWidth * progressRatio));
 
   const curTimeLabel = track.isLive ? 'LIVE' : formatTimestampMs(currentMs);
-  const totalTimeLabel = track.isLive ? '24/7 STREAM' : formatDuration(totalSec);
+  const totalTimeLabel = track.isLive ? '24/7' : formatDuration(totalSec);
 
-  // Clean status chips (plain text, no decoration)
-  const chips = [sourceInfo.label];
-  chips.push(paused ? 'Paused' : 'Playing');
-  if (filterKey !== 'off') chips.push(`FX ${filterInfo.label}`);
-  if (loopMode !== 'off') chips.push(`Loop ${loopMode}`);
-  if (mode247) chips.push('24/7');
-  if (autoplay) chips.push('Autoplay');
+  const rightMeta = escapeXml(
+    `${sourceInfo.label}  •  ${queueLength > 0 ? `${queueLength} Up Next` : 'Queue Empty'}`
+  );
 
-  let chipX = 350;
-  const chipSvgs = chips
-    .slice(0, 5)
-    .map((text, i) => {
-      const w = Math.round(text.length * 9.2 + 30);
-      const hot = i === 1 && !paused;
+  // Clean minimal status pills (only Volume + active states)
+  const pills = [{ text: `Vol ${volume}%`, accent: false }];
+  if (filterKey !== 'off') pills.push({ text: `FX ${truncate(filterInfo.label, 12)}`, accent: true });
+  if (loopMode !== 'off') pills.push({ text: loopMode === 'track' ? 'Loop 1' : 'Loop All', accent: true });
+  if (mode247) pills.push({ text: '24/7', accent: true });
+  if (autoplay) pills.push({ text: 'Autoplay', accent: false });
+
+  let pillX = barX;
+  const pillSvgs = pills
+    .slice(0, 4)
+    .map((p) => {
+      const w = Math.round(p.text.length * 8.6 + 26);
+      const fill = p.accent ? '#162833' : '#1B2230';
+      const stroke = p.accent ? BRAND.HEX.CYAN : '#2B3548';
+      const textFill = p.accent ? BRAND.HEX.CYAN : '#D5DCE8';
       const svg = `
-        <rect x="${chipX}" y="290" width="${w}" height="32" rx="16" fill="${hot ? BRAND.HEX.CYAN : '#1B212C'}"/>
-        <text x="${chipX + w / 2}" y="311" text-anchor="middle" fill="${hot ? '#0A0A12' : '#C9D1DE'}" font-family="${FONT}" font-size="14" font-weight="700">${escapeXml(text)}</text>
+        <rect x="${pillX}" y="284" width="${w}" height="32" rx="16" fill="${fill}" stroke="${stroke}" stroke-width="1"/>
+        <text x="${pillX + w / 2}" y="305" text-anchor="middle" fill="${textFill}" font-family="${FONT}" font-size="14" font-weight="700">${escapeXml(p.text)}</text>
       `;
-      chipX += w + 10;
+      pillX += w + 10;
       return svg;
     })
     .join('');
 
+  const statusColor = paused ? '#FFB800' : BRAND.HEX.CYAN;
+
   const svg = `
   <svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360">
     <defs>
-      <clipPath id="coverClip"><rect x="40" y="40" width="280" height="280" rx="20"/></clipPath>
+      <clipPath id="cardClip"><rect width="960" height="360" rx="24"/></clipPath>
+      <clipPath id="coverClip"><rect x="44" y="48" width="264" height="264" rx="18"/></clipPath>
+      <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="${BRAND.HEX.CYAN}"/>
+        <stop offset="100%" stop-color="${BRAND.HEX.MAGENTA}"/>
+      </linearGradient>
+      <linearGradient id="sideAccent" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${BRAND.HEX.CYAN}"/>
+        <stop offset="100%" stop-color="${BRAND.HEX.MAGENTA}"/>
+      </linearGradient>
     </defs>
 
-    <rect width="960" height="360" rx="28" fill="#0E1116"/>
-    <rect x="40" y="40" width="280" height="280" rx="20" fill="#1B212C"/>
-    ${coverUri ? `<image href="${coverUri}" x="40" y="40" width="280" height="280" preserveAspectRatio="xMidYMid slice" clip-path="url(#coverClip)"/>` : ''}
+    <g clip-path="url(#cardClip)">
+      <rect width="960" height="360" fill="#11151E"/>
+      <rect x="0" y="0" width="7" height="360" fill="url(#sideAccent)"/>
+    </g>
+    <rect x="0.5" y="0.5" width="959" height="359" rx="24" fill="none" stroke="#242B3B" stroke-width="1"/>
 
-    <circle cx="362" cy="62" r="5" fill="${paused ? '#FFB800' : BRAND.HEX.CYAN}"/>
-    <text x="376" y="68" fill="${paused ? '#FFB800' : BRAND.HEX.CYAN}" font-family="${FONT}" font-size="15" font-weight="700" letter-spacing="2">${paused ? 'PAUSED' : 'NOW PLAYING'}</text>
+    <!-- Album Art -->
+    <rect x="44" y="48" width="264" height="264" rx="18" fill="#1B2230"/>
+    ${coverUri ? `<image href="${coverUri}" x="44" y="48" width="264" height="264" preserveAspectRatio="xMidYMid slice" clip-path="url(#coverClip)"/>` : ''}
+    <rect x="44" y="48" width="264" height="264" rx="18" fill="none" stroke="#2D3648" stroke-width="1.5"/>
 
-    <text x="350" y="135" fill="#FFFFFF" font-family="${FONT}" font-size="38" font-weight="700">${title}</text>
-    <text x="350" y="175" fill="#A6B0C0" font-family="${FONT}" font-size="22" font-weight="500">${artist}</text>
+    <!-- Top Status Row -->
+    <circle cx="${barX + 7}" cy="64" r="6" fill="${statusColor}"/>
+    <text x="${barX + 22}" y="70" fill="${statusColor}" font-family="${FONT}" font-size="15" font-weight="700" letter-spacing="1.8">${paused ? 'PAUSED' : 'NOW PLAYING'}</text>
+    <text x="${barX + barWidth}" y="70" text-anchor="end" fill="#8B98B0" font-family="${FONT}" font-size="15" font-weight="600">${rightMeta}</text>
 
-    <rect x="350" y="222" width="${barWidth}" height="8" rx="4" fill="#262C38"/>
-    <rect x="350" y="222" width="${filledWidth}" height="8" rx="4" fill="${BRAND.HEX.CYAN}"/>
-    <circle cx="${350 + filledWidth}" cy="226" r="9" fill="#FFFFFF"/>
+    <!-- Track Title & Artist -->
+    <text x="${barX}" y="132" fill="#FFFFFF" font-family="${FONT}" font-size="38" font-weight="700">${title}</text>
+    <text x="${barX}" y="170" fill="#9AA8BF" font-family="${FONT}" font-size="22" font-weight="500">${artist}</text>
 
-    <text x="350" y="262" fill="#A6B0C0" font-family="${FONT}" font-size="16" font-weight="600">${escapeXml(curTimeLabel)}</text>
-    <text x="${350 + barWidth}" y="262" text-anchor="end" fill="#A6B0C0" font-family="${FONT}" font-size="16" font-weight="600">${escapeXml(totalTimeLabel)}</text>
+    <!-- Progress Bar -->
+    <rect x="${barX}" y="214" width="${barWidth}" height="10" rx="5" fill="#232B3A"/>
+    <rect x="${barX}" y="214" width="${filledWidth}" height="10" rx="5" fill="url(#accentGrad)"/>
+    <circle cx="${barX + filledWidth}" cy="219" r="9" fill="#FFFFFF"/>
 
-    ${chipSvgs}
+    <!-- Timestamps -->
+    <text x="${barX}" y="252" fill="#DCE3F0" font-family="${FONT}" font-size="17" font-weight="700">${escapeXml(curTimeLabel)}</text>
+    <text x="${barX + barWidth}" y="252" text-anchor="end" fill="#9AA8BF" font-family="${FONT}" font-size="17" font-weight="600">${escapeXml(totalTimeLabel)}</text>
 
-    <text x="920" y="342" text-anchor="end" fill="#6B7587" font-family="${FONT}" font-size="13">Vol ${volume}%  •  ${queueLength} in queue  •  ${requester}</text>
+    <!-- Bottom Pills & Requester -->
+    ${pillSvgs}
+    <text x="${barX + barWidth}" y="305" text-anchor="end" fill="#7D8BA3" font-family="${FONT}" font-size="14" font-weight="500">By ${requester}</text>
   </svg>
   `;
+
   const resvg = new Resvg(svg, {
-    fitTo: { mode: 'width', value: 760 },
+    fitTo: { mode: 'width', value: 960 },
     font: {
       fontFiles: EXISTING_FONT_FILES,
       loadSystemFonts: true,
@@ -135,4 +173,3 @@ export async function generateNowPlayingCard({
 
   return resvg.render().asPng();
 }
-

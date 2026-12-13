@@ -329,7 +329,7 @@ const PENALIZED_VARIANT_WORDS = [
   'sped up',
 ];
 
-export async function resolveSoundCloudDirectStream(query, targetDurationSec = 0, { strict = false } = {}) {
+export async function resolveSoundCloudDirectStream(query, targetDurationSec = 0) {
   const clientId = await getSoundCloudClientId();
   if (!clientId) return null;
 
@@ -378,13 +378,6 @@ export async function resolveSoundCloudDirectStream(query, targetDurationSec = 0
       }
     }
 
-    if (strict) {
-      const hay = `${best.title || ''} ${best.user?.username || ''}`.toLowerCase();
-      const matched = qWords.filter((w) => hay.includes(w)).length;
-      const hasVariant = PENALIZED_VARIANT_WORDS.some((bad) => hay.includes(bad) && !qLower.includes(bad));
-      if (hasVariant || (qWords.length > 0 && matched / qWords.length < 0.6)) return null;
-    }
-
     const trans =
       best.media.transcodings.find((tr) => !tr.snipped && tr.format?.protocol === 'progressive') ||
       best.media.transcodings.find((tr) => !tr.snipped);
@@ -410,7 +403,7 @@ export async function resolveSoundCloudDirectStream(query, targetDurationSec = 0
  * Multi-tier ultra-fast direct audio stream resolver (Tier 1: 320kbps Studio AAC ~220ms -> Tier 2: SoundCloud Full-Track ~400ms).
  * Used for words, Spotify, Apple Music, Deezer, AND as an instant cloud-proof stream for YouTube tracks!
  */
-export async function resolveFastDirectStream(track, { strict = false } = {}) {
+export async function resolveFastDirectStream(track) {
   if (track.directMediaUrl) {
     return { url: track.directMediaUrl, source: track.source || 'direct' };
   }
@@ -451,7 +444,7 @@ export async function resolveFastDirectStream(track, { strict = false } = {}) {
       }
 
       // Require solid match so non-music clips don't play an unrelated song
-      if (best && bestScore >= (strict ? 75 : 50)) {
+      if (best && bestScore >= 50) {
         track.directMediaUrl = best.directMediaUrl;
         if (!track.thumbnail && best.thumbnail) track.thumbnail = best.thumbnail;
         if (!track.durationSec && best.durationSec) track.durationSec = best.durationSec;
@@ -463,7 +456,7 @@ export async function resolveFastDirectStream(track, { strict = false } = {}) {
   }
 
   // Tier 2: Pure-Node SoundCloud Full-Track v2 (~400ms)
-  const sc = await resolveSoundCloudDirectStream(searchQuery, track.durationSec, { strict });
+  const sc = await resolveSoundCloudDirectStream(searchQuery, track.durationSec);
   if (sc?.url) {
     track.directMediaUrl = sc.url;
     if (!track.thumbnail && sc.thumbnail) track.thumbnail = sc.thumbnail;

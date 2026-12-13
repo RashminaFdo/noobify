@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { ClientType, Constants, Innertube, Log, Platform, UniversalCache } from 'youtubei.js';
 import { getMasterCookiesPath } from './binaries.js';
-import { resetCookieAlert } from './cookieAlerts.js';
+import { resetCookieAlert } from './cookieAlert.js';
 
 Log.setLevel(Log.Level.NONE);
 
@@ -118,7 +118,7 @@ export function saveMasterCookiesTxt(rawText) {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, rawText, { encoding: 'utf8', mode: 0o600 });
 
-  // Reset cached cookie client so the very next track hot-reloads immediately
+  // Reset cached cookie client & expiry alert so fresh cookies take over immediately
   cookieInnertubeInstance = null;
   cookieInnertubePromise = null;
   cookieFileMtimeMs = 0;
@@ -475,7 +475,6 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
 
   const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB bounded chunks (matches youtubei.js FormatUtils)
   let lastError = 'No playable YouTube audio stream returned.';
-  let botCheck = false;
   let skipRemainingCookieClients = false;
 
   for (const { getYt, client, label } of attempts) {
@@ -565,12 +564,6 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
 
     try {
       const info = await yt.getBasicInfo(id, { client });
-      const pbStatus = info.playability_status;
-      if (pbStatus?.status && pbStatus.status !== 'OK') {
-        const reason = pbStatus.reason || pbStatus.status;
-        if (/sign in|not a bot/i.test(reason)) botCheck = true;
-        throw new Error(reason);
-      }
       const userAgent =
         Constants.CLIENTS[client]?.USER_AGENT || Constants.STREAM_HEADERS?.['user-agent'] || 'Mozilla/5.0';
 
@@ -772,5 +765,5 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
     }
   }
 
-  return { ok: false, error: lastError, botCheck };
+  return { ok: false, error: lastError };
 }

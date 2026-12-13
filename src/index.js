@@ -5,12 +5,12 @@ import { ensureYtDlp, getFfmpegPath } from './services/binaries.js';
 import { playerManager } from './services/playerManager.js';
 import { handleRequestChannelMessage } from './services/requestChannel.js';
 import { announceUpdateIfNeeded } from './services/changelog.js';
+import { initCookieAlert } from './services/cookieAlert.js';
 import { handleButtonInteraction } from './interactions/buttons.js';
 import { handleSelectMenuInteraction } from './interactions/selects.js';
 import { handleModalInteraction } from './interactions/modals.js';
 import { buildErrorEmbed } from './utils/embeds.js';
 import { startWebServer } from './web/server.js';
-import { setCookieAlertClient } from './services/cookieAlerts.js';
 
 const token = process.env.DISCORD_TOKEN;
 
@@ -43,7 +43,7 @@ function createBotClient(withMessageContent = true) {
     console.log(`[Noobify] Online as ${readyClient.user.tag} in ${readyClient.guilds.cache.size} server(s)!`);
     readyClient.user.setActivity('/play • Noobverse Music 24/7', { type: ActivityType.Listening });
     playerManager.init(readyClient);
-    setCookieAlertClient(readyClient);
+    initCookieAlert(readyClient);
     await playerManager.restore247Sessions(readyClient);
     await announceUpdateIfNeeded(readyClient);
     if (!httpServer) {
