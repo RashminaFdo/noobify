@@ -4,6 +4,7 @@ import {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
+  StringSelectMenuBuilder,
 } from 'discord.js';
 import { AUDIO_FILTERS, BRAND, SOURCE_BADGES } from '../config/constants.js';
 import { buildProgressBar, formatDuration, truncate } from './time.js';
@@ -30,7 +31,11 @@ export function buildSuccessEmbed(message) {
 }
 
 /**
- * 2-Row Interactive Player Controller attached to Now Playing & #noobify-requests HUD.
+ * 3-to-4 Row Interactive Player Controller attached to Now Playing & #noobify-requests HUD:
+ *   Row 1: Core Transport (Prev, Pause/Resume, Skip, Stop, Loop)
+ *   Row 2: Quick Audio & Queue (-15% Vol, +15% Vol, +15s, Shuffle, Autoplay)
+ *   Row 3: Tools & Sharing (Lyrics, Filters, Save, Copy Link, 24/7)
+ *   Row 4: Dynamic Up-Next Queue Dropdown (shown whenever queue.length > 0)
  */
 export function buildPlayerControlRows(player) {
   const paused = player.isPaused();
@@ -41,6 +46,7 @@ export function buildPlayerControlRows(player) {
         ? 'Loop: All'
         : 'Loop';
 
+  // Row 1 — Core Playback Transport
   const row1 = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('player:prev')
@@ -67,12 +73,41 @@ export function buildPlayerControlRows(player) {
       .setStyle(player.loopMode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success)
   );
 
+  // Row 2 — Quick Audio, Seek & Queue Controls
   const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('player:voldown')
+      .setEmoji('🔉')
+      .setLabel('-15%')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(player.volume <= 0),
+    new ButtonBuilder()
+      .setCustomId('player:volup')
+      .setEmoji('🔊')
+      .setLabel('+15%')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(player.volume >= 200),
+    new ButtonBuilder()
+      .setCustomId('player:fwd15')
+      .setEmoji('⏩')
+      .setLabel('+15s')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(Boolean(player.current?.isLive)),
     new ButtonBuilder()
       .setCustomId('player:shuffle')
       .setEmoji('🔀')
+      .setLabel('Shuffle')
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(player.queue.length < 2),
+    new ButtonBuilder()
+      .setCustomId('player:autoplay')
+      .setEmoji('♾️')
+      .setLabel(player.autoplay ? 'Auto: ON' : 'Autoplay')
+      .setStyle(player.autoplay ? ButtonStyle.Success : ButtonStyle.Secondary)
+  );
+
+  // Row 3 — Lyrics, Filters, Playlist Save, Copy Link & 24/7
+  const row3 = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('player:lyrics')
       .setEmoji('🎤')
@@ -81,7 +116,7 @@ export function buildPlayerControlRows(player) {
     new ButtonBuilder()
       .setCustomId('player:filters')
       .setEmoji('🎛️')
-      .setLabel(player.filterKey === 'off' ? 'Filters' : `FX: ${player.filterKey}`)
+      .setLabel(player.filterKey === 'off' ? 'Filters' : truncate(`FX: ${player.filterKey}`, 20))
       .setStyle(player.filterKey === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId('player:save')
@@ -89,13 +124,120 @@ export function buildPlayerControlRows(player) {
       .setLabel('Save')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
+      .setCustomId('player:copylink')
+      .setEmoji('🔗')
+      .setLabel('Copy Link')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
       .setCustomId('player:247')
       .setEmoji('🌙')
       .setLabel(player.mode247 ? '24/7 ON' : '24/7')
       .setStyle(player.mode247 ? ButtonStyle.Success : ButtonStyle.Secondary)
   );
 
-  return [row1, row2];
+  const rows = [row1, row2, row3];
+
+  // Row 4 — Interactive Up-Next Queue Dropdown (shows up to next 25 queued songs!)
+  if (player.queue.length > 0) {
+    const queueOptions = player.queue.slice(0, 25).map((t, idx) => ({
+      label: truncate(`#${idx + 1} ${t.title || 'Untitled'}`, 100),
+      description: truncate(
+        `${t.artist || 'Unknown'} • ${t.isLive ? 'LIVE' : formatDuration(t.durationSec)}`,
+        100
+      ),
+      value: String(idx),
+    }));
+
+    const queueMenu = new StringSelectMenuBuilder()
+      .setCustomId('select:hud_queue')
+      .setPlaceholder(
+        truncate(`📜 Up Next (${player.queue.length} songs) — Jump, rearrange, or save...`, 150)
+      )
+      .addOptions(queueOptions);
+
+    rows.push(new ActionRowBuilder().addComponents(queueMenu));
+  }
+
+  return rows;
+}
+
+/**
+ * Ephemeral Track Action Panel opened when a user selects any queued song from the HUD Up-Next dropdown.
+ */
+export function buildQueueTrackActionPanel(player, idx) {
+  const track = player.queue[idx];
+  if (!track) {
+    return {
+      embeds: [buildErrorEmbed('That song is no longer at that position in the queue.')],
+      components: [],
+    };
+  }
+
+  const badge = SOURCE_BADGES[track.source] || SOURCE_BADGES.other;
+  const embed = new EmbedBuilder()
+    .setColor(BRAND.COLORS.CYAN)
+    .setTitle(`📜 Queued #${idx + 1} of ${player.queue.length}`)
+    .setDescription(
+      `**[${truncate(track.title, 85)}](${track.url || 'https://youtube.com'})**\n` +
+        `${badge.emoji} ${track.artist || 'Unknown'} • ⏱️ \`${track.isLive ? 'LIVE' : formatDuration(track.durationSec)}\`\n` +
+        `👤 Requested by **${track.requestedBy?.tag || 'Noobverse Member'}**`
+    )
+    .setFooter({ text: 'Choose an action below — only visible to you • Noobify' });
+
+  if (track.thumbnail) {
+    embed.setThumbnail(track.thumbnail);
+  }
+
+  const row1 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`qtrack:playnow:${idx}`)
+      .setEmoji('▶️')
+      .setLabel('Play Now')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`qtrack:playnext:${idx}`)
+      .setEmoji('⬆️')
+      .setLabel('Play Next')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(idx === 0),
+    new ButtonBuilder()
+      .setCustomId(`qtrack:up:${idx}`)
+      .setEmoji('🔼')
+      .setLabel('Move Up')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(idx === 0),
+    new ButtonBuilder()
+      .setCustomId(`qtrack:down:${idx}`)
+      .setEmoji('🔽')
+      .setLabel('Move Down')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(idx >= player.queue.length - 1),
+    new ButtonBuilder()
+      .setCustomId(`qtrack:remove:${idx}`)
+      .setEmoji('🗑️')
+      .setLabel('Remove')
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`qtrack:save:${idx}`)
+      .setEmoji('➕')
+      .setLabel('Add to Playlist')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`qtrack:copylink:${idx}`)
+      .setEmoji('🔗')
+      .setLabel('Copy Link')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('qtrack:saveall:0')
+      .setEmoji('💾')
+      .setLabel(`Save Full Queue (${player.queue.length + (player.current ? 1 : 0)})`)
+      .setStyle(ButtonStyle.Primary)
+  );
+
+  return { embeds: [embed], components: [row1, row2] };
 }
 
 /**

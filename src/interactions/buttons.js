@@ -12,6 +12,7 @@ import {
   buildPlayerControlRows,
   buildPlaylistActionRows,
   buildPlaylistViewEmbed,
+  buildQueueTrackActionPanel,
   buildSuccessEmbed,
 } from '../utils/embeds.js';
 import { buildQueuePayload } from '../commands/queue.js';
@@ -145,11 +146,170 @@ export async function handleButtonInteraction(interaction) {
   }
 
   // =========================================================================
+  // UP-NEXT QUEUE TRACK ACTION PANEL BUTTONS (Play Now, Play Next, Move Up/Down, Remove, Save, Copy Link)
+  // =========================================================================
+  if (id.startsWith('qtrack:')) {
+    const [, action, rawIdx] = id.split(':');
+    const idx = Number(rawIdx);
+    const player = playerManager.get(interaction.guildId);
+
+    if (!player) {
+      return interaction.reply({ embeds: [buildErrorEmbed('Noobify is not active.')], flags: MessageFlags.Ephemeral });
+    }
+
+    // Helper to build a playlist picker menu for any customId
+    const buildPlaylistPicker = (customId, placeholder, newModalLabel) => {
+      const userTag = interaction.member?.displayName || interaction.user.username;
+      const liked = db.ensureLikedPlaylist(interaction.guildId, interaction.user.id, userTag);
+      const writable = db.searchAccessiblePlaylists(interaction.guildId, interaction.user.id, '', 'add', 22);
+      const seen = new Set([liked.id]);
+      const options = [
+        {
+          label: '❤️ Liked Songs (Quick Save)',
+          description: 'Your personal private Liked Songs vault',
+          value: `pl:${liked.id}`,
+        },
+      ];
+      for (const p of writable) {
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        const icon = p.visibility === 'private' ? '🔒' : '🌐';
+        options.push({
+          label: truncate(`${icon} ${p.name}`, 100),
+          description: truncate(`${p.track_count} songs • by ${p.owner_tag}`, 100),
+          value: `pl:${p.id}`,
+        });
+      }
+      options.push({
+        label: newModalLabel,
+        description: 'Open a popup to name a brand new Public or Private playlist',
+        value: 'new_modal',
+      });
+      return new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(customId)
+          .setPlaceholder(truncate(placeholder, 150))
+          .addOptions(options.slice(0, 25))
+      );
+    };
+
+    if (action === 'saveall') {
+      const count = player.queue.length + (player.current ? 1 : 0);
+      if (count === 0) {
+        return interaction.reply({ embeds: [buildErrorEmbed('Queue is empty.')], flags: MessageFlags.Ephemeral });
+      }
+      const row = buildPlaylistPicker(
+        'select:save_all_queue',
+        `Save all ${count} tracks to...`,
+        '✨ Create New Playlist with Full Queue...'
+      );
+      return interaction.reply({
+        content: `💾 **Save all ${count} tracks (playing + queued) to a playlist:**`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    const track = player.queue[idx];
+    if (!track) {
+      return interaction.update({
+        embeds: [buildErrorEmbed('That song is no longer at that position in the queue.')],
+        components: [],
+      });
+    }
+
+    if (action === 'copylink') {
+      const url = track.url || 'No link available';
+      return interaction.reply({
+        content: `🔗 **${truncate(track.title, 70)}** — click the copy icon below:\n\`\`\`\n${url}\n\`\`\``,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (action === 'save') {
+      const row = buildPlaylistPicker(
+        `select:save_queue:${idx}`,
+        `Save "${truncate(track.title, 40)}" to...`,
+        '✨ Create New Playlist with This Song...'
+      );
+      return interaction.reply({
+        content: `➕ **Choose where to save:** \`${truncate(track.title, 70)}\``,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    // Queue mutation actions require being in the same VC
+    const vcCheck = checkSameVoiceChannel(interaction, player);
+    if (!vcCheck.ok) {
+      return interaction.reply({ embeds: [buildErrorEmbed(vcCheck.error)], flags: MessageFlags.Ephemeral });
+    }
+
+    if (action === 'playnow') {
+      await interaction.deferUpdate();
+      const [chosen] = player.queue.splice(idx, 1);
+      if (player.current) {
+        player.history.unshift(player.current);
+        if (player.history.length > 50) player.history.pop();
+      }
+      await player.playTrack(chosen, 0);
+      return interaction.editReply({
+        embeds: [buildSuccessEmbed(`▶️ Jumped straight to **${truncate(chosen.title, 70)}**!`)],
+        components: [],
+      });
+    }
+
+    if (action === 'playnext') {
+      const [chosen] = player.queue.splice(idx, 1);
+      player.queue.unshift(chosen);
+      player.hud.refresh().catch(() => {});
+      player.notifyRequestChannel();
+      return interaction.update(buildQueueTrackActionPanel(player, 0));
+    }
+
+    if (action === 'up' && idx > 0) {
+      [player.queue[idx - 1], player.queue[idx]] = [player.queue[idx], player.queue[idx - 1]];
+      player.hud.refresh().catch(() => {});
+      player.notifyRequestChannel();
+      return interaction.update(buildQueueTrackActionPanel(player, idx - 1));
+    }
+
+    if (action === 'down' && idx < player.queue.length - 1) {
+      [player.queue[idx + 1], player.queue[idx]] = [player.queue[idx], player.queue[idx + 1]];
+      player.hud.refresh().catch(() => {});
+      player.notifyRequestChannel();
+      return interaction.update(buildQueueTrackActionPanel(player, idx + 1));
+    }
+
+    if (action === 'remove') {
+      const [removed] = player.queue.splice(idx, 1);
+      player.hud.refresh().catch(() => {});
+      player.notifyRequestChannel();
+      return interaction.update({
+        embeds: [buildSuccessEmbed(`🗑️ Removed **${truncate(removed.title, 70)}** from the queue.`)],
+        components: [],
+      });
+    }
+  }
+
+  // =========================================================================
   // NOW PLAYING CONTROLLER BUTTONS
   // =========================================================================
   if (id.startsWith('player:')) {
     const action = id.split(':')[1];
     const player = playerManager.get(interaction.guildId);
+
+    // Copy Link button works for ANY listener
+    if (action === 'copylink') {
+      if (!player?.current) {
+        return interaction.reply({ embeds: [buildErrorEmbed('Nothing is playing right now!')], flags: MessageFlags.Ephemeral });
+      }
+      const url = player.current.url || 'No link available';
+      return interaction.reply({
+        content: `🔗 **${truncate(player.current.title, 70)}** — click the copy icon below:\n\`\`\`\n${url}\n\`\`\``,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
 
     // Save to Playlist button works for ANY listener (doesn't require VC control)
     if (action === 'save') {
@@ -293,6 +453,45 @@ export async function handleButtonInteraction(interaction) {
       player.shuffleQueue();
       return interaction.reply({
         embeds: [buildSuccessEmbed(`🔀 Shuffled **${player.queue.length}** queued tracks!`)],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (action === 'voldown') {
+      const vol = player.setVolume(player.volume - 15);
+      return interaction.reply({
+        embeds: [buildSuccessEmbed(`🔉 Volume set to **${vol}%**.`)],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (action === 'volup') {
+      const vol = player.setVolume(player.volume + 15);
+      return interaction.reply({
+        embeds: [buildSuccessEmbed(`🔊 Volume set to **${vol}%**.`)],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (action === 'fwd15') {
+      if (!player.current || player.current.isLive) {
+        return interaction.reply({ embeds: [buildErrorEmbed('Cannot seek inside a live stream.')], flags: MessageFlags.Ephemeral });
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const targetSec = Math.floor(player.getCurrentPlaybackMs() / 1000) + 15;
+      const landed = await player.seek(targetSec);
+      return interaction.editReply({
+        embeds: [buildSuccessEmbed(`⏩ Jumped forward +15s (now at \`${Math.floor(landed / 60)}:${String(landed % 60).padStart(2, '0')}\`).`)],
+      });
+    }
+
+    if (action === 'autoplay') {
+      const next = !player.autoplay;
+      player.autoplay = next;
+      db.updateGuildSettings(interaction.guildId, { autoplay: next ? 1 : 0 });
+      player.hud.refresh().catch(() => {});
+      return interaction.reply({
+        embeds: [buildSuccessEmbed(`♾️ Smart Autoplay is now **${next ? 'ON' : 'OFF'}**.`)],
         flags: MessageFlags.Ephemeral,
       });
     }

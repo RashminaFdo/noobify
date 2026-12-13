@@ -102,6 +102,13 @@ function createBotClient(withMessageContent = true) {
 
   const bumpVcHudAfterInteraction = (interaction) => {
     if (!interaction.guildId || !interaction.channelId) return;
+    // Exception: Live Lyrics must stay directly UNDER the Live Player HUD!
+    if (
+      (interaction.isButton() && interaction.customId === 'player:lyrics') ||
+      (interaction.isChatInputCommand() && interaction.commandName === 'lyrics')
+    ) {
+      return;
+    }
     const player = playerManager.get(interaction.guildId);
     if (
       player &&

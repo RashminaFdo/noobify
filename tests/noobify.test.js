@@ -22,6 +22,7 @@ import { cleanTrackQuery, fetchLyrics, getActiveLrcIndex, parseLrc } from '../sr
 import { generateNowPlayingCard } from '../src/utils/nowPlayingCard.js';
 import { generateMusicStatsCard } from '../src/utils/musicStatsCard.js';
 import { createNoobifyHttpServer } from '../src/web/server.js';
+import { buildPlayerControlRows, buildQueueTrackActionPanel } from '../src/utils/embeds.js';
 import { commands } from '../src/commands/index.js';
 import { AUDIO_FILTERS, FILTER_LIST } from '../src/config/constants.js';
 import { parseSeekInput } from '../src/utils/time.js';
@@ -556,4 +557,42 @@ test('openInnertubeAudioStream streams past the 1MB SABR boundary (>1.5MB) witho
   res.cleanup();
   assert.equal(streamErr, null, `Unexpected stream error after ${totalBytes} bytes: ${streamErr?.message}`);
   assert.ok(totalBytes >= 1600000, `Expected >1.5MB continuous audio stream without 1MB SABR cutoff, got ${totalBytes}`);
+});
+
+test('buildPlayerControlRows renders 4-row HUD with Copy Link, quick controls & Up-Next queue dropdown', () => {
+  const mockPlayer = {
+    isPaused: () => false,
+    loopMode: 'off',
+    history: [{ title: 'Prev Track' }],
+    volume: 100,
+    current: { title: 'Now Playing', isLive: false, url: 'https://youtu.be/abc12345678' },
+    autoplay: true,
+    filterKey: 'off',
+    mode247: true,
+    queue: [
+      { title: 'Song One', artist: 'Artist A', durationSec: 210, url: 'https://youtu.be/11111111111', source: 'youtube' },
+      { title: 'Song Two', artist: 'Artist B', durationSec: 185, url: 'https://youtu.be/22222222222', source: 'youtube' },
+    ],
+  };
+
+  const rows = buildPlayerControlRows(mockPlayer);
+  assert.equal(rows.length, 4, 'Expected 3 button rows + 1 Up-Next queue dropdown row');
+
+  const allIds = rows.flatMap((r) => r.toJSON().components.map((c) => c.custom_id));
+  for (const expectedId of ['player:copylink', 'player:voldown', 'player:volup', 'player:fwd15', 'player:autoplay', 'select:hud_queue']) {
+    assert.ok(allIds.includes(expectedId), `Missing expected HUD control: ${expectedId}`);
+  }
+
+  const queueSelect = rows[3].toJSON().components[0];
+  assert.equal(queueSelect.options.length, 2);
+  assert.ok(queueSelect.options[0].label.includes('#1 Song One'));
+
+  const panel = buildQueueTrackActionPanel(mockPlayer, 1);
+  assert.equal(panel.components.length, 2);
+  const panelIds = panel.components.flatMap((r) => r.toJSON().components.map((c) => c.custom_id));
+  assert.ok(panelIds.includes('qtrack:playnow:1'));
+  assert.ok(panelIds.includes('qtrack:up:1'));
+  assert.ok(panelIds.includes('qtrack:save:1'));
+  assert.ok(panelIds.includes('qtrack:copylink:1'));
+  assert.ok(panelIds.includes('qtrack:saveall:0'));
 });
