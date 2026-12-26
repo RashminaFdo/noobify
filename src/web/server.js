@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
 import { getFfmpegPath } from '../services/binaries.js';
-import { getYouTubeAuthStatus, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
+import { getYouTubeAuthStatus, saveMasterCookiesTxt, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_PUBLIC_DIR = path.resolve(__dirname, '../../web/public');
@@ -90,6 +90,35 @@ export function createNoobifyHttpServer(client = null, database = db) {
         .catch((err) => {
           return sendJson(res, 500, { error: err?.message || 'Failed to start YouTube OAuth2 device login.' });
         });
+      return;
+    }
+
+    // Loopback-only hot-reload for YouTube cookies.txt (zero bot restart / zero voice interruption!)
+    if (pathname === '/internal/yt-cookies' && req.method === 'POST') {
+      const remoteAddr = req.socket?.remoteAddress || '';
+      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      if (!isLoopback) {
+        return sendJson(res, 403, { error: 'Forbidden: loopback access only.' });
+      }
+      const chunks = [];
+      let totalBytes = 0;
+      req.on('data', (chunk) => {
+        totalBytes += chunk.length;
+        if (totalBytes <= 512 * 1024) chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (totalBytes > 512 * 1024) {
+          return sendJson(res, 413, { ok: false, error: 'Cookie payload too large (max 512 KB).' });
+        }
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const saved = saveMasterCookiesTxt(String(parsed.cookiesText || ''));
+          console.log(`[Noobify Web] Hot-reloaded ${saved.cookieCount} YouTube cookies live (zero restart).`);
+          return sendJson(res, 200, { ok: true, cookieCount: saved.cookieCount, hotReloaded: true });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: err?.message || 'Invalid cookies payload.' });
+        }
+      });
       return;
     }
 

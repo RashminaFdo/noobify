@@ -116,7 +116,9 @@ export function saveMasterCookiesTxt(rawText) {
 
   const targetPath = process.env.YTDLP_COOKIES_PATH || DEFAULT_COOKIES_FILE;
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  try { fs.chmodSync(targetPath, 0o600); } catch { /* ignore if not yet created */ }
   fs.writeFileSync(targetPath, rawText, { encoding: 'utf8', mode: 0o600 });
+  try { fs.chmodSync(targetPath, 0o444); } catch { /* ignore */ }
 
   // Reset cached cookie client & expiry alert so fresh cookies take over immediately
   cookieInnertubeInstance = null;
