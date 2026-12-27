@@ -53,6 +53,21 @@ function createBotClient(withMessageContent = true) {
 
   // Track both human listeners leaving AND admins dragging/kicking the bot between voice channels!
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+    const voiceChanged =
+      oldState.channelId !== newState.channelId ||
+      oldState.selfMute !== newState.selfMute ||
+      oldState.serverMute !== newState.serverMute ||
+      oldState.selfDeaf !== newState.selfDeaf ||
+      oldState.serverDeaf !== newState.serverDeaf ||
+      oldState.streaming !== newState.streaming;
+    if (voiceChanged) {
+      const chId = newState.channelId || oldState.channelId || '';
+      fetch(`http://127.0.0.1:${process.env.RANKSYNC_PORT || 3090}/internal/voice-poke?channelId=${encodeURIComponent(chId)}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(1500),
+      }).catch(() => {});
+    }
+
     const guildId = oldState.guild?.id || newState.guild?.id;
     const player = playerManager.get(guildId);
     if (!player) return;

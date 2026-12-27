@@ -123,9 +123,39 @@ export function createNoobifyHttpServer(client = null, database = db) {
     }
 
     if (pathname === '/api/status') {
+      const voiceSessions = [];
+      if (client?.guilds?.cache) {
+        for (const guild of client.guilds.cache.values()) {
+          const byCh = new Map();
+          for (const vs of guild.voiceStates.cache.values()) {
+            if (!vs.channelId) continue;
+            if (!byCh.has(vs.channelId)) {
+              const ch = vs.channel || guild.channels.cache.get(vs.channelId);
+              byCh.set(vs.channelId, {
+                guildId: guild.id,
+                channelId: vs.channelId,
+                channelName: ch?.name || 'Voice Channel',
+                members: [],
+              });
+            }
+            const m = vs.member;
+            byCh.get(vs.channelId).members.push({
+              id: vs.id,
+              displayName: m?.displayName || m?.user?.globalName || m?.user?.username || '',
+              avatarUrl: m?.user?.displayAvatarURL?.({ size: 64, extension: 'png' }) || '',
+              mute: Boolean(vs.selfMute || vs.serverMute),
+              deaf: Boolean(vs.selfDeaf || vs.serverDeaf),
+              streaming: Boolean(vs.streaming),
+              bot: Boolean(m?.user?.bot),
+            });
+          }
+          voiceSessions.push(...byCh.values());
+        }
+      }
       return sendJson(res, 200, {
         bot: client?.user?.tag || 'offline',
         players: playerManager.getAllStatuses(),
+        voiceSessions,
       });
     }
 
