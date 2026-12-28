@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import ffmpegStatic from 'ffmpeg-static';
+import { getActiveProxyUrl, isCookieSessionHealthy } from './cookieKeeper.js';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -171,7 +172,7 @@ export function getYtDlpCookiesPath() {
   }
 }
 
-export function buildYtDlpBaseArgs() {
+export function buildYtDlpBaseArgs({ useCookies = true } = {}) {
   const args = [
     '--js-runtimes',
     `node:${process.execPath}`,
@@ -179,9 +180,15 @@ export function buildYtDlpBaseArgs() {
     '--no-check-certificates',
     '--geo-bypass',
   ];
-  const cookiesPath = getYtDlpCookiesPath();
-  if (cookiesPath) {
-    args.push('--cookies', cookiesPath);
+  const proxyUrl = getActiveProxyUrl();
+  if (proxyUrl) {
+    args.push('--proxy', proxyUrl);
+  }
+  if (useCookies && isCookieSessionHealthy()) {
+    const cookiesPath = getYtDlpCookiesPath();
+    if (cookiesPath) {
+      args.push('--cookies', cookiesPath);
+    }
   }
   return args;
 }

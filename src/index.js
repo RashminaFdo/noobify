@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import { ActivityType, Client, Collection, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
 import { commands } from './commands/index.js';
-import { ensureYtDlp, getFfmpegPath } from './services/binaries.js';
+import { ensureYtDlp, getFfmpegPath, getMasterCookiesPath } from './services/binaries.js';
+import { startCookieKeeperDaemon } from './services/cookieKeeper.js';
 import { playerManager } from './services/playerManager.js';
 import { handleRequestChannelMessage } from './services/requestChannel.js';
 import { announceUpdateIfNeeded } from './services/changelog.js';
@@ -44,6 +45,7 @@ function createBotClient(withMessageContent = true) {
     readyClient.user.setActivity('/play • Noobverse Music 24/7', { type: ActivityType.Listening });
     playerManager.init(readyClient);
     initCookieAlert(readyClient);
+    startCookieKeeperDaemon(getMasterCookiesPath);
     await playerManager.restore247Sessions(readyClient);
     await announceUpdateIfNeeded(readyClient);
     if (!httpServer) {

@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream';
 import { ClientType, Constants, Innertube, Log, Platform, UniversalCache } from 'youtubei.js';
 import { getMasterCookiesPath } from './binaries.js';
 import { resetCookieAlert } from './cookieAlert.js';
+import { markCookiesFresh } from './cookieKeeper.js';
 
 Log.setLevel(Log.Level.NONE);
 
@@ -124,6 +125,7 @@ export function saveMasterCookiesTxt(rawText) {
   cookieInnertubeInstance = null;
   cookieInnertubePromise = null;
   cookieFileMtimeMs = 0;
+  markCookiesFresh();
   resetCookieAlert();
 
   return {

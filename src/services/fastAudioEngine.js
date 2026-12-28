@@ -1,6 +1,55 @@
 import { cleanTrackQuery } from './lyricsService.js';
 import { formatDuration, truncate } from '../utils/time.js';
 
+const PIPED_MIRRORS = [
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+  'https://api.piped.private.coffee',
+];
+const INVIDIOUS_MIRRORS = [
+  'https://inv.nadeko.net',
+  'https://yewtu.be',
+];
+
+/**
+ * Races public Piped & Invidious exact-video-ID audio stream endpoints (~3s timeout)
+ * so obscure covers/remixes play the EXACT YouTube video audio even without cookies!
+ */
+export async function resolveExactYouTubeMirrorStream(videoId, timeoutMs = 3500) {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+  const tasks = [
+    ...PIPED_MIRRORS.map(async (base) => {
+      const r = await fetch(`${base}/streams/${videoId}`, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'User-Agent': 'Noobify/1.2.0' },
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const audios = Array.isArray(j?.audioStreams) ? j.audioStreams : [];
+      const best = audios.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
+      if (!best?.url) throw new Error('No audio stream');
+      return { url: best.url, source: 'piped-exact' };
+    }),
+    ...INVIDIOUS_MIRRORS.map(async (base) => {
+      const r = await fetch(`${base}/api/v1/videos/${videoId}?fields=adaptiveFormats`, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'User-Agent': 'Noobify/1.2.0' },
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const fmts = (j?.adaptiveFormats || []).filter((f) => String(f.type || '').startsWith('audio/'));
+      const best = fmts.sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0];
+      if (!best?.url) throw new Error('No audio format');
+      return { url: best.url, source: 'invidious-exact' };
+    }),
+  ];
+  try {
+    return await Promise.any(tasks);
+  } catch {
+    return null;
+  }
+}
+
 const SAAVN_MIRRORS = [
   'https://jiosaavn-api-privatecvc2.vercel.app/search/songs',
   'https://saavn.sumit.co/api/search/songs',

@@ -3,8 +3,9 @@ import { PassThrough } from 'node:stream';
 import { createAudioResource, StreamType } from '@discordjs/voice';
 import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath, getMasterCookiesPath } from './binaries.js';
 import { resolvePlayableUrl } from './resolver.js';
-import { resolveFastDirectStream } from './fastAudioEngine.js';
+import { resolveFastDirectStream, resolveExactYouTubeMirrorStream } from './fastAudioEngine.js';
 import { extractVideoId, openInnertubeAudioStream } from './youtubeAuth.js';
+import { isCookieSessionHealthy, markCookiesStale } from './cookieKeeper.js';
 import { notifyCookiesExpired } from './cookieAlert.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
 
@@ -328,10 +329,10 @@ export class LivePcmFilterGraph {
  * Spawns yt-dlp and waits up to `preflightMs` for the FIRST real audio bytes on stdout
  * BEFORE handing to FFmpeg — preventing FFmpeg "Invalid data found" crashes if YouTube blocks a datacenter IP!
  */
-async function preflightYtDlpStream(targetUrl, preflightMs = 2800) {
+async function preflightYtDlpStream(targetUrl, preflightMs = 2800, { useCookies = true } = {}) {
   const ytdlpBin = await ensureYtDlp();
   const ytdlpArgs = [
-    ...buildYtDlpBaseArgs(),
+    ...buildYtDlpBaseArgs({ useCookies }),
     '-f',
     'bestaudio[acodec=opus]/bestaudio/best',
     '--no-playlist',
@@ -472,10 +473,18 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
         }
       }
 
-      // Secondary Fallback: yt-dlp (with read-only protected temp cookies.txt if present)
+      // Secondary Fallback: yt-dlp (via WARP SOCKS5 + bgutil PO Token — tries cookie-free automatically if cookies are dead or fail!)
       if (!decoderProc) {
-        const hasCookies = Boolean(getMasterCookiesPath());
-        const ytdlpCheck = await preflightYtDlpStream(playableUrl, hasCookies ? 35000 : 12000);
+        const tryCookiesFirst = Boolean(getMasterCookiesPath()) && isCookieSessionHealthy();
+        let ytdlpCheck = await preflightYtDlpStream(playableUrl, tryCookiesFirst ? 22000 : 18000, {
+          useCookies: tryCookiesFirst,
+        });
+
+        // If cookie-authenticated yt-dlp failed due to revoked session, immediately retry cookie-free via WARP + PO Token!
+        if (!ytdlpCheck.ok && tryCookiesFirst) {
+          markCookiesStale();
+          ytdlpCheck = await preflightYtDlpStream(playableUrl, 18000, { useCookies: false });
+        }
 
         if (ytdlpCheck.ok) {
           const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
@@ -493,39 +502,50 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
           ytdlpCheck.stream.on('error', () => {});
           decoderProc.stdin.on('error', () => {});
         } else {
-          const rawReason =
-            (ytdlpCheck.error || '')
-              .split(/\r?\n/)
-              .find((l) => l.includes('ERROR:'))
-              ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
-              ?.slice(0, 140) ||
-            innertubeErr.slice(0, 140) ||
-            'Track unavailable on YouTube right now.';
-          const isAuthBlock = /sign in|not a bot|login|cookie|unavailable|403/i.test(`${rawReason} ${innertubeErr}`);
-
-          if (isAuthBlock && track.source === 'youtube') {
-            // Cookies expired/flagged on Cloud VM -> seamlessly fall back to JioSaavn 320kbps / SoundCloud
-            // AND notify #moderation once so owner can refresh via /setup yt-cookies!
-            const fastFallback = await resolveFastDirectStream(track).catch(() => null);
-            notifyCookiesExpired({
-              trackTitle: track.title,
-              fallbackProvider: fastFallback?.provider || null,
-            }).catch(() => {});
-
-            if (fastFallback?.url) {
-              console.log(
-                `[StreamFactory] YouTube cookies expired — playing "${track.title}" via ${fastFallback.provider} fallback.`
-              );
-              decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, fastFallback.url, seekSec, false);
+          // Tertiary Exact-Video-ID Mirror Fallback (Piped / Invidious) before title-search fallback!
+          if (track.source === 'youtube' && ytVideoId) {
+            const exactMirror = await resolveExactYouTubeMirrorStream(ytVideoId).catch(() => null);
+            if (exactMirror?.url) {
+              console.log(`[StreamFactory] Playing exact YouTube track "${track.title}" via ${exactMirror.source}.`);
+              decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, exactMirror.url, seekSec, false);
               processes.push(decoderProc);
             }
           }
 
           if (!decoderProc) {
-            const needsAuthHint = isAuthBlock
-              ? ' Upload fresh cookies via `/setup yt-cookies` (alert sent to #moderation).'
-              : '';
-            throw new Error(`Playback error for "${track.title}": ${rawReason}${needsAuthHint}`);
+            const rawReason =
+              (ytdlpCheck.error || '')
+                .split(/\r?\n/)
+                .find((l) => l.includes('ERROR:'))
+                ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
+                ?.slice(0, 140) ||
+              innertubeErr.slice(0, 140) ||
+              'Track unavailable on YouTube right now.';
+            const isAuthBlock = /sign in|not a bot|login|cookie|unavailable|403/i.test(`${rawReason} ${innertubeErr}`);
+
+            if (isAuthBlock && track.source === 'youtube') {
+              const fastFallback = await resolveFastDirectStream(track).catch(() => null);
+              const providerLabel = fastFallback?.source || fastFallback?.provider || null;
+              notifyCookiesExpired({
+                trackTitle: track.title,
+                fallbackProvider: providerLabel,
+              }).catch(() => {});
+
+              if (fastFallback?.url) {
+                console.log(
+                  `[StreamFactory] Playing "${track.title}" via ${providerLabel || 'direct'} fallback.`
+                );
+                decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, fastFallback.url, seekSec, false);
+                processes.push(decoderProc);
+              }
+            }
+
+            if (!decoderProc) {
+              const needsAuthHint = isAuthBlock
+                ? ' Upload fresh cookies via `/setup yt-cookies` (alert sent to #moderation).'
+                : '';
+              throw new Error(`Playback error for "${track.title}": ${rawReason}${needsAuthHint}`);
+            }
           }
         }
       }
