@@ -476,14 +476,14 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
       // Secondary Fallback: yt-dlp (via WARP SOCKS5 + bgutil PO Token — tries cookie-free automatically if cookies are dead or fail!)
       if (!decoderProc) {
         const tryCookiesFirst = Boolean(getMasterCookiesPath()) && isCookieSessionHealthy();
-        let ytdlpCheck = await preflightYtDlpStream(playableUrl, tryCookiesFirst ? 28000 : 28000, {
+        let ytdlpCheck = await preflightYtDlpStream(playableUrl, 45000, {
           useCookies: tryCookiesFirst,
         });
 
         // If cookie-authenticated yt-dlp failed due to revoked session, immediately retry cookie-free via WARP + PO Token!
         if (!ytdlpCheck.ok && tryCookiesFirst) {
           markCookiesStale();
-          ytdlpCheck = await preflightYtDlpStream(playableUrl, 28000, { useCookies: false });
+          ytdlpCheck = await preflightYtDlpStream(playableUrl, 45000, { useCookies: false });
         }
 
         if (ytdlpCheck.ok) {
