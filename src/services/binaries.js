@@ -84,6 +84,12 @@ export async function ensureYtDlp() {
       return cachedYtDlpPath;
     }
 
+    // 1b. Linux system yt-dlp fast-path (avoids slow PyInstaller unpack on 1-vCPU VMs)
+    if (process.platform !== 'win32' && fs.existsSync('/usr/local/bin/yt-dlp')) {
+      cachedYtDlpPath = '/usr/local/bin/yt-dlp';
+      return cachedYtDlpPath;
+    }
+
     // 2. Local cached binary in ./bin
     const asset = getYtDlpDownloadAsset();
     const localPath = path.join(BIN_DIR, asset.fileName);
