@@ -476,14 +476,14 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
       // Secondary Fallback: yt-dlp (via WARP SOCKS5 + bgutil PO Token — tries cookie-free automatically if cookies are dead or fail!)
       if (!decoderProc) {
         const tryCookiesFirst = Boolean(getMasterCookiesPath()) && isCookieSessionHealthy();
-        let ytdlpCheck = await preflightYtDlpStream(playableUrl, tryCookiesFirst ? 22000 : 18000, {
+        let ytdlpCheck = await preflightYtDlpStream(playableUrl, tryCookiesFirst ? 28000 : 28000, {
           useCookies: tryCookiesFirst,
         });
 
         // If cookie-authenticated yt-dlp failed due to revoked session, immediately retry cookie-free via WARP + PO Token!
         if (!ytdlpCheck.ok && tryCookiesFirst) {
           markCookiesStale();
-          ytdlpCheck = await preflightYtDlpStream(playableUrl, 18000, { useCookies: false });
+          ytdlpCheck = await preflightYtDlpStream(playableUrl, 28000, { useCookies: false });
         }
 
         if (ytdlpCheck.ok) {
@@ -503,8 +503,8 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
           decoderProc.stdin.on('error', () => {});
         } else {
           // Tertiary Exact-Video-ID Mirror Fallback (Piped / Invidious) before title-search fallback!
-          if (track.source === 'youtube' && ytVideoId) {
-            const exactMirror = await resolveExactYouTubeMirrorStream(ytVideoId).catch(() => null);
+          if (track.source === 'youtube' && videoId) {
+            const exactMirror = await resolveExactYouTubeMirrorStream(videoId).catch(() => null);
             if (exactMirror?.url) {
               console.log(`[StreamFactory] Playing exact YouTube track "${track.title}" via ${exactMirror.source}.`);
               decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, exactMirror.url, seekSec, false);
