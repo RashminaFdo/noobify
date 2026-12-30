@@ -4,6 +4,7 @@ import { db } from './database.js';
 import { resolveQuery } from './resolver.js';
 import { buildNowPlayingPayload, buildPlayerControlRows } from '../utils/embeds.js';
 import { formatDuration, truncate } from '../utils/time.js';
+import { isNoobifyLocked } from '../utils/noobguardCheck.js';
 
 export function buildIdleRequestBanner() {
   return {
@@ -72,6 +73,15 @@ export async function handleRequestChannelMessage(message, playerManager) {
   // Delete user message cleanly to keep the request channel spotless
   message.delete().catch(() => {});
   if (!query) return true;
+
+  // NoobGuard Control #6: Noobify Music Lock
+  if (isNoobifyLocked(message.author.id, message.member)) {
+    const warn = await message.channel.send({
+      content: `🚫 <@${message.author.id}> Your Noobify music controls are currently restricted by an admin.`,
+    });
+    setTimeout(() => warn.delete().catch(() => {}), 5000);
+    return true;
+  }
 
   const voiceChannel = message.member?.voice?.channel;
   if (!voiceChannel) {

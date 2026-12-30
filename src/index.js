@@ -11,6 +11,7 @@ import { handleButtonInteraction } from './interactions/buttons.js';
 import { handleSelectMenuInteraction } from './interactions/selects.js';
 import { handleModalInteraction } from './interactions/modals.js';
 import { buildErrorEmbed } from './utils/embeds.js';
+import { isNoobifyLocked } from './utils/noobguardCheck.js';
 import { startWebServer } from './web/server.js';
 
 const token = process.env.DISCORD_TOKEN;
@@ -142,6 +143,20 @@ function createBotClient(withMessageContent = true) {
   // Slash commands, Autocomplete, Buttons, Selects & Modals
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
+      // NoobGuard Control #6: Noobify Music Lock
+      if (interaction.user && isNoobifyLocked(interaction.user.id, interaction.member)) {
+        if (interaction.isAutocomplete()) {
+          return interaction.respond([]).catch(() => {});
+        }
+        if (interaction.isRepliable()) {
+          return interaction.reply({
+            embeds: [buildErrorEmbed('🚫 Your **Noobify** music controls are currently restricted by a Noobverse Admin.')],
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+        return;
+      }
+
       if (interaction.isAutocomplete()) {
         const cmd = client.commands.get(interaction.commandName);
         if (cmd?.autocomplete) {
