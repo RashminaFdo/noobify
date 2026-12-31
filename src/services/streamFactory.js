@@ -1,11 +1,15 @@
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { createAudioResource, StreamType } from '@discordjs/voice';
-import { buildYtDlpBaseArgs, ensureYtDlp, getFfmpegPath, getMasterCookiesPath } from './binaries.js';
+import { buildYtDlpExecConfig, ensureYtDlp, getFfmpegPath, getMasterCookiesPath } from './binaries.js';
 import { resolvePlayableUrl } from './resolver.js';
 import { resolveFastDirectStream, resolveExactYouTubeMirrorStream } from './fastAudioEngine.js';
 import { extractVideoId, openInnertubeAudioStream } from './youtubeAuth.js';
-import { isCookieSessionHealthy, markCookiesStale } from './cookieKeeper.js';
+import {
+  isCookieSessionHealthy,
+  markCookiesStale,
+  recordFallbackSuccess,
+} from './cookieKeeper.js';
 import { notifyCookiesExpired } from './cookieAlert.js';
 import { AUDIO_FILTERS } from '../config/constants.js';
 
@@ -326,15 +330,20 @@ export class LivePcmFilterGraph {
 }
 
 /**
- * Spawns yt-dlp and waits up to `preflightMs` for the FIRST real audio bytes on stdout
- * BEFORE handing to FFmpeg — preventing FFmpeg "Invalid data found" crashes if YouTube blocks a datacenter IP!
+ * Spawns fast venv yt-dlp with isolated per-call cookie copies and NO_PROXY-safe WARP env,
+ * waiting up to `preflightMs` for the FIRST real audio bytes on stdout before handing to FFmpeg.
  */
-async function preflightYtDlpStream(targetUrl, preflightMs = 2800, { useCookies = true } = {}) {
+async function preflightYtDlpStream(
+  targetUrl,
+  preflightMs = 20000,
+  { useCookies = false, useProxy = true } = {}
+) {
   const ytdlpBin = await ensureYtDlp();
+  const execCfg = buildYtDlpExecConfig({ useCookies, useProxy });
   const ytdlpArgs = [
-    ...buildYtDlpBaseArgs({ useCookies }),
+    ...execCfg.args,
     '-f',
-    'bestaudio[acodec=opus]/bestaudio/best',
+    'bestaudio[protocol^=http]/best[protocol^=http]/bestaudio/best',
     '--no-playlist',
     '--quiet',
     '-o',
@@ -346,10 +355,18 @@ async function preflightYtDlpStream(targetUrl, preflightMs = 2800, { useCookies 
     const proc = spawn(ytdlpBin, ytdlpArgs, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      env: execCfg.env,
     });
     const pass = new PassThrough({ highWaterMark: 131072 });
     let settled = false;
     let errLog = '';
+    let cleanedCookies = false;
+
+    const cleanupTempCookies = () => {
+      if (cleanedCookies) return;
+      cleanedCookies = true;
+      execCfg.cleanup();
+    };
 
     const finish = (ok) => {
       if (settled) return;
@@ -357,10 +374,17 @@ async function preflightYtDlpStream(targetUrl, preflightMs = 2800, { useCookies 
       clearTimeout(timer);
       if (!ok) {
         killProc(proc);
+        cleanupTempCookies();
         pass.destroy();
-        resolve({ ok: false, error: errLog.trim() });
+        resolve({ ok: false, error: errLog.trim(), proxyUsed: execCfg.proxyUsed });
       } else {
-        resolve({ ok: true, proc, stream: pass });
+        resolve({
+          ok: true,
+          proc,
+          stream: pass,
+          proxyUsed: execCfg.proxyUsed,
+          cleanupCookies: cleanupTempCookies,
+        });
       }
     };
 
@@ -380,6 +404,7 @@ async function preflightYtDlpStream(targetUrl, preflightMs = 2800, { useCookies 
 
     proc.on('error', () => finish(false));
     proc.on('close', () => {
+      cleanupTempCookies();
       if (!settled) finish(false);
     });
   });
@@ -443,111 +468,144 @@ export async function createTrackResource(track, { seekSec = 0, filterKey = 'off
       decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, track.directMediaUrl, seekSec, track.isLive);
       processes.push(decoderProc);
     } else {
-      // Primary YouTube Engine: In-process youtubei.js TV OAuth2 / Innertube (<1s, zero yt-dlp overhead!)
-      let innertubeErr = '';
       const videoId = track.source === 'youtube' ? extractVideoId(playableUrl) || extractVideoId(track.url) : null;
-      if (videoId) {
-        const ytStream = await openInnertubeAudioStream(videoId, { preflightMs: 7000 });
-        if (ytStream.ok) {
-          const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
-          if (seekSec > 0 && !track.isLive) {
-            ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
-          }
-          ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
+      let lastErr = '';
 
-          decoderProc = spawn(ffmpegBin, ffmpegArgs, {
-            stdio: ['pipe', 'pipe', 'pipe'],
-            windowsHide: true,
-          });
-          processes.push(decoderProc);
-          extraCleanups.push(ytStream.cleanup);
-          ytStream.stream.pipe(decoderProc.stdin);
-          ytStream.stream.on('error', (err) => {
-            if (err?.name !== 'AbortError') {
-              console.error(`[StreamFactory] YouTube stream error for "${track.title}":`, err.message);
+      const attachYtDlpPipe = (ytdlpCheck, providerTag) => {
+        const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
+        if (seekSec > 0 && !track.isLive) {
+          ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
+        }
+        ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
+
+        decoderProc = spawn(ffmpegBin, ffmpegArgs, {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        processes.push(ytdlpCheck.proc, decoderProc);
+        if (ytdlpCheck.cleanupCookies) extraCleanups.push(ytdlpCheck.cleanupCookies);
+        ytdlpCheck.stream.pipe(decoderProc.stdin);
+        ytdlpCheck.stream.on('error', () => {});
+        decoderProc.stdin.on('error', () => {});
+        console.log(`[StreamFactory] Streaming "${track.title}" via ${providerTag}`);
+      };
+
+      // ======================================================================
+      // PRIORITY 1: Zero-Cookie Primary Path (venv yt-dlp + bgutil PO Token + WARP)
+      // Automatically retries WITHOUT proxy if WARP drops / refuses connection!
+      // ======================================================================
+      let ytdlpPrimary = await preflightYtDlpStream(playableUrl, 35000, {
+        useCookies: false,
+        useProxy: true,
+      });
+
+      if (!ytdlpPrimary.ok && ytdlpPrimary.proxyUsed) {
+        lastErr = ytdlpPrimary.error || lastErr;
+        console.warn(
+          `[StreamFactory] Zero-cookie WARP attempt failed for "${track.title}" — retrying direct + PO Token without proxy.`
+        );
+        ytdlpPrimary = await preflightYtDlpStream(playableUrl, 20000, {
+          useCookies: false,
+          useProxy: false,
+        });
+      }
+
+      if (ytdlpPrimary.ok) {
+        attachYtDlpPipe(
+          ytdlpPrimary,
+          ytdlpPrimary.proxyUsed ? 'yt-dlp:zero-cookie+WARP+POT' : 'yt-dlp:zero-cookie+direct+POT'
+        );
+      } else {
+        lastErr = ytdlpPrimary.error || lastErr;
+      }
+
+      // ======================================================================
+      // PRIORITY 2: Isolated Backup Auth (only if Zero-Cookie failed & cookies healthy)
+      // ======================================================================
+      if (!decoderProc && isCookieSessionHealthy() && getMasterCookiesPath()) {
+        if (videoId) {
+          const ytStream = await openInnertubeAudioStream(videoId, { preflightMs: 6500 });
+          if (ytStream.ok) {
+            const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
+            if (seekSec > 0 && !track.isLive) {
+              ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
             }
+            ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
+
+            decoderProc = spawn(ffmpegBin, ffmpegArgs, {
+              stdio: ['pipe', 'pipe', 'pipe'],
+              windowsHide: true,
+            });
+            processes.push(decoderProc);
+            extraCleanups.push(ytStream.cleanup);
+            ytStream.stream.pipe(decoderProc.stdin);
+            ytStream.stream.on('error', () => {});
+            decoderProc.stdin.on('error', () => {});
+            console.log(`[StreamFactory] Streaming "${track.title}" via backup Innertube (${ytStream.client})`);
+          } else {
+            lastErr = ytStream.error || lastErr;
+          }
+        }
+
+        if (!decoderProc && isCookieSessionHealthy()) {
+          const ytdlpCookie = await preflightYtDlpStream(playableUrl, 20000, {
+            useCookies: true,
+            useProxy: true,
           });
-          decoderProc.stdin.on('error', () => {});
-        } else {
-          innertubeErr = ytStream.error || '';
+          if (ytdlpCookie.ok) {
+            attachYtDlpPipe(ytdlpCookie, 'yt-dlp:backup-cookies+WARP+POT');
+          } else {
+            lastErr = ytdlpCookie.error || lastErr;
+            if (/sign in|not a bot|login|cookie|403/i.test(lastErr)) {
+              markCookiesStale('Backup cookies rejected by YouTube');
+            }
+          }
         }
       }
 
-      // Secondary Fallback: yt-dlp (via WARP SOCKS5 + bgutil PO Token — tries cookie-free automatically if cookies are dead or fail!)
-      if (!decoderProc) {
-        const tryCookiesFirst = Boolean(getMasterCookiesPath()) && isCookieSessionHealthy();
-        let ytdlpCheck = await preflightYtDlpStream(playableUrl, 45000, {
-          useCookies: tryCookiesFirst,
-        });
-
-        // If cookie-authenticated yt-dlp failed due to revoked session, immediately retry cookie-free via WARP + PO Token!
-        if (!ytdlpCheck.ok && tryCookiesFirst) {
-          markCookiesStale();
-          ytdlpCheck = await preflightYtDlpStream(playableUrl, 45000, { useCookies: false });
+      // ======================================================================
+      // PRIORITY 3: Exact Video-ID Mirror Fallback (Piped / Invidious)
+      // ======================================================================
+      if (!decoderProc && track.source === 'youtube' && videoId) {
+        const exactMirror = await resolveExactYouTubeMirrorStream(videoId).catch(() => null);
+        if (exactMirror?.url) {
+          recordFallbackSuccess(exactMirror.source, track.title);
+          console.log(`[StreamFactory] Cross-source mirror fallback succeeded for "${track.title}" via ${exactMirror.source}`);
+          decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, exactMirror.url, seekSec, false);
+          processes.push(decoderProc);
         }
+      }
 
-        if (ytdlpCheck.ok) {
-          const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
-          if (seekSec > 0 && !track.isLive) {
-            ffmpegArgs.push('-ss', String(Math.floor(seekSec)));
-          }
-          ffmpegArgs.push('-i', 'pipe:0', '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
-
-          decoderProc = spawn(ffmpegBin, ffmpegArgs, {
-            stdio: ['pipe', 'pipe', 'pipe'],
-            windowsHide: true,
-          });
-          processes.push(ytdlpCheck.proc, decoderProc);
-          ytdlpCheck.stream.pipe(decoderProc.stdin);
-          ytdlpCheck.stream.on('error', () => {});
-          decoderProc.stdin.on('error', () => {});
+      // ======================================================================
+      // PRIORITY 4: Guaranteed Cross-Source Fallback (Studio 320kbps AAC / SoundCloud v2)
+      // Runs UNCONDITIONALLY on ANY YouTube failure (proxy, timeout, 403, unavailable)!
+      // ======================================================================
+      if (!decoderProc && track.source === 'youtube') {
+        const fastFallback = await resolveFastDirectStream(track).catch(() => null);
+        const providerLabel = fastFallback?.source || fastFallback?.provider || null;
+        if (fastFallback?.url) {
+          recordFallbackSuccess(providerLabel || 'soundcloud', track.title);
+          console.log(
+            `[StreamFactory] Cross-source fallback succeeded for "${track.title}" via ${providerLabel || 'direct'}`
+          );
+          decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, fastFallback.url, seekSec, false);
+          processes.push(decoderProc);
         } else {
-          // Tertiary Exact-Video-ID Mirror Fallback (Piped / Invidious) before title-search fallback!
-          if (track.source === 'youtube' && videoId) {
-            const exactMirror = await resolveExactYouTubeMirrorStream(videoId).catch(() => null);
-            if (exactMirror?.url) {
-              console.log(`[StreamFactory] Playing exact YouTube track "${track.title}" via ${exactMirror.source}.`);
-              decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, exactMirror.url, seekSec, false);
-              processes.push(decoderProc);
-            }
+          const rawReason =
+            (lastErr || '')
+              .split(/\r?\n/)
+              .find((l) => l.includes('ERROR:'))
+              ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
+              ?.slice(0, 140) || 'Track unavailable across YouTube and cross-source fallbacks.';
+          if (/sign in|not a bot|login|cookie|403/i.test(lastErr)) {
+            notifyCookiesExpired({ trackTitle: track.title, fallbackProvider: null }).catch(() => {});
           }
-
-          if (!decoderProc) {
-            const rawReason =
-              (ytdlpCheck.error || '')
-                .split(/\r?\n/)
-                .find((l) => l.includes('ERROR:'))
-                ?.replace(/^.*ERROR:\s*(\[[^\]]+\]\s*[^:]+:\s*)?/, '')
-                ?.slice(0, 140) ||
-              innertubeErr.slice(0, 140) ||
-              'Track unavailable on YouTube right now.';
-            const isAuthBlock = /sign in|not a bot|login|cookie|unavailable|403/i.test(`${rawReason} ${innertubeErr}`);
-
-            if (isAuthBlock && track.source === 'youtube') {
-              const fastFallback = await resolveFastDirectStream(track).catch(() => null);
-              const providerLabel = fastFallback?.source || fastFallback?.provider || null;
-              notifyCookiesExpired({
-                trackTitle: track.title,
-                fallbackProvider: providerLabel,
-              }).catch(() => {});
-
-              if (fastFallback?.url) {
-                console.log(
-                  `[StreamFactory] Playing "${track.title}" via ${providerLabel || 'direct'} fallback.`
-                );
-                decoderProc = spawnDirectFfmpegDecoder(ffmpegBin, fastFallback.url, seekSec, false);
-                processes.push(decoderProc);
-              }
-            }
-
-            if (!decoderProc) {
-              const needsAuthHint = isAuthBlock
-                ? ' Upload fresh cookies via `/setup yt-cookies` (alert sent to #moderation).'
-                : '';
-              throw new Error(`Playback error for "${track.title}": ${rawReason}${needsAuthHint}`);
-            }
-          }
+          throw new Error(`Playback error for "${track.title}": ${rawReason}`);
         }
+      }
+
+      if (!decoderProc) {
+        throw new Error(`Playback error for "${track.title}": ${lastErr.slice(0, 140) || 'Stream failed.'}`);
       }
     }
   }

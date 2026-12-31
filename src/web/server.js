@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { db } from '../services/database.js';
 import { playerManager } from '../services/playerManager.js';
 import { getFfmpegPath } from '../services/binaries.js';
+import { getCookieKeeperStatus } from '../services/cookieKeeper.js';
 import { getYouTubeAuthStatus, saveMasterCookiesTxt, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -52,6 +53,7 @@ export function createNoobifyHttpServer(client = null, database = db) {
     // -----------------------------------------------------------------------
     if (pathname === '/api/health') {
       const ytAuth = getYouTubeAuthStatus();
+      const ck = getCookieKeeperStatus();
       return sendJson(res, 200, {
         status: 'ok',
         name: 'Noobify',
@@ -64,6 +66,16 @@ export function createNoobifyHttpServer(client = null, database = db) {
         ffmpegReady: Boolean(getFfmpegPath()),
         daveVoiceReady: true,
         ytOAuthReady: ytAuth.oauthConnected,
+        tvOAuthCircuitOpen: ytAuth.tvOAuthCircuitOpen,
+        cookiesFileMode: ytAuth.cookiesFileMode,
+        warpProxyActive: ck.warpProxyActive,
+        poTokenSidecarActive: ck.poTokenSidecarActive,
+        cookieSessionHealthy: ck.cookieSessionHealthy,
+        cookieCircuitOpen: ck.cookieCircuitOpen,
+        cookieCircuitReason: ck.circuitReason,
+        lastRotationAt: ck.lastRotationAt,
+        activeFallbackCount: ck.activeFallbackCount,
+        lastFallbackProvider: ck.lastFallbackProvider,
       });
     }
 

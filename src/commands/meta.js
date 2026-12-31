@@ -6,6 +6,8 @@ import { BRAND } from '../config/constants.js';
 import { db } from '../services/database.js';
 import { buildIdleRequestBanner } from '../services/requestChannel.js';
 import { getYouTubeAuthStatus, saveMasterCookiesTxt, startYouTubeDeviceLogin } from '../services/youtubeAuth.js';
+import { getCookieKeeperStatus, probePoTokenSidecar, probeWarpProxy } from '../services/cookieKeeper.js';
+import { ensureYtDlp } from '../services/binaries.js';
 import { buildErrorEmbed, buildInfoEmbed, buildSuccessEmbed } from '../utils/embeds.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -121,20 +123,45 @@ export const setupCommand = {
     }
 
     if (sub === 'yt-status') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await Promise.all([probeWarpProxy(), probePoTokenSidecar()]);
       const ytAuth = getYouTubeAuthStatus();
-      const cookiesSummary = ytAuth.cookiesAuthValid
-        ? `🟢 **Valid Auth Cookies (${ytAuth.cookieCount} cookies, read-only protected)**`
-        : ytAuth.cookiesFilePresent
-          ? `🟡 **Present but missing login cookies (${ytAuth.cookieCount} cookies)** — run \`/setup yt-cookies\``
-          : '🔴 **Not configured** — run `/setup yt-cookies`';
+      const ck = getCookieKeeperStatus();
+      const ytdlpBin = await ensureYtDlp().catch(() => 'unknown');
+
+      const warpLine = ck.warpProxyActive
+        ? `🟢 **Healthy** (\`127.0.0.1:40000\` SOCKS5 verified)`
+        : `🔴 **Offline** (auto-bypassing to direct + PO Token)`;
+      const potLine = ck.poTokenSidecarActive
+        ? `🟢 **Active** (\`${ck.poTokenUrl}\` HTTP 200)`
+        : `🔴 **Offline** (\`${ck.poTokenUrl}\`)`;
+      const tvLine = ytAuth.tvOAuthCircuitOpen
+        ? `🟡 **Token Linked (Music Circuit Bypassed)**`
+        : ytAuth.oauthConnected
+          ? `🟢 **Linked & Auto-Refreshing**`
+          : `⚪ **Not linked**`;
+      const cookieLine = ck.cookieCircuitOpen
+        ? `🟠 **Circuit Open — Bypassed** (${ck.circuitReason || 'stale'}, mode \`${ytAuth.cookiesFileMode || 'n/a'}\`)`
+        : ytAuth.cookiesAuthValid
+          ? `🟢 **Healthy Backup** (${ytAuth.cookieCount} cookies, mode \`${ytAuth.cookiesFileMode || '0600'}\`${ck.lastRotationAt ? `, rotated ${ck.lastRotationAt}` : ''})`
+          : `⚪ **Not configured** (Zero-Cookie Primary active)`;
+      const fbLine =
+        ck.activeFallbackCount > 0
+          ? `\`${ck.activeFallbackCount}\` (last: \`${ck.lastFallbackProvider}\` for *${ck.lastFallbackTrack || 'track'}*)`
+          : '`0` (100% primary YouTube)';
+
       const embed = buildInfoEmbed(
-        '🔐 YouTube 24/7 Playback Auth Status',
-        `• **YouTube Cookies (Primary for Cloud VM):** ${cookiesSummary}\n` +
-          `• **TV OAuth2 Session:** ${ytAuth.oauthConnected ? '🟢 Linked' : '⚪ Not linked'}\n\n` +
-          `*Tip: Export \`cookies.txt\` from an Incognito \`https://www.youtube.com/robots.txt\` tab (secondary Google account), close the Incognito window immediately, and upload via \`/setup yt-cookies\`.*`,
-        ytAuth.cookiesAuthValid ? BRAND.COLORS.GREEN : BRAND.COLORS.CYAN
+        '🔐 Noobify Self-Healing Audio Pipeline Status',
+        `• **Cloudflare WARP Proxy:** ${warpLine}\n` +
+          `• **PO Token Sidecar (bgutil):** ${potLine}\n` +
+          `• **Zero-Cookie Primary Engine:** 🟢 \`${ytdlpBin}\`\n` +
+          `• **TV OAuth2 (Backup):** ${tvLine}\n` +
+          `• **Cookie Keeper (Backup Only):** ${cookieLine}\n` +
+          `• **Cross-Source Fallbacks:** ${fbLine}\n\n` +
+          `*Zero-Cookie Primary (WARP + PO Token) runs first; cookies are backup-only and automatically bypassed if revoked.*`,
+        ck.warpProxyActive && ck.poTokenSidecarActive ? BRAND.COLORS.GREEN : BRAND.COLORS.CYAN
       );
-      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      return interaction.editReply({ embeds: [embed] });
     }
 
     if (sub === 'yt-login') {

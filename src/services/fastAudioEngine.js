@@ -448,9 +448,37 @@ export async function resolveSoundCloudDirectStream(query, targetDurationSec = 0
   }
 }
 
+function buildSimplifiedFallbackQueries(track, cleaned) {
+  const queries = [];
+  const seen = new Set();
+  const push = (q) => {
+    const norm = String(q || '').replace(/\s+/g, ' ').trim();
+    if (norm.length >= 2 && !seen.has(norm.toLowerCase())) {
+      seen.add(norm.toLowerCase());
+      queries.push(norm);
+    }
+  };
+
+  if (cleaned.artist && cleaned.title) push(`${cleaned.title} ${cleaned.artist}`);
+  if (cleaned.title) push(cleaned.title);
+  if (track.originalQuery) push(track.originalQuery);
+
+  // Split verbose regional titles like "Ranidu and Iraj ft BK and Krishan - Mata Aloke Genadevi"
+  const rawTitle = String(track.title || '');
+  const parts = rawTitle.split(/\s*[-|–—]\s*/).map((s) => s.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const rhs = parts[parts.length - 1].replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (rhs) push(rhs);
+    const rhsWords = rhs.split(/\s+/).filter((w) => w.length >= 2);
+    if (rhsWords.length > 2) push(rhsWords.slice(0, 2).join(' '));
+  }
+
+  return queries.slice(0, 4);
+}
+
 /**
  * Multi-tier ultra-fast direct audio stream resolver (Tier 1: 320kbps Studio AAC ~220ms -> Tier 2: SoundCloud Full-Track ~400ms).
- * Used for words, Spotify, Apple Music, Deezer, AND as an instant cloud-proof stream for YouTube tracks!
+ * Supports multi-pass simplified queries so verbose regional YouTube titles still match reliably!
  */
 export async function resolveFastDirectStream(track) {
   if (track.directMediaUrl) {
@@ -458,59 +486,60 @@ export async function resolveFastDirectStream(track) {
   }
 
   const cleaned = cleanTrackQuery(track.title, track.artist);
-  const searchQuery = cleaned.artist
-    ? `${cleaned.title} ${cleaned.artist}`
-    : cleaned.title || track.streamQuery || track.title;
-  const targetWords = normalizeWords(cleaned.title);
+  const queries = buildSimplifiedFallbackQueries(track, cleaned);
 
-  // Tier 1: 320kbps Studio AAC Catalog (~220ms)
-  try {
-    const studioMatches = await searchStudioTracks(searchQuery, 6, 2000);
-    if (studioMatches.length > 0) {
-      let best = null;
-      let bestScore = -Infinity;
+  for (let passIdx = 0; passIdx < queries.length; passIdx++) {
+    const searchQuery = queries[passIdx];
+    const targetWords = normalizeWords(searchQuery);
 
-      for (const m of studioMatches) {
-        const hay = `${m.title} ${m.artist}`.toLowerCase();
-        let matched = 0;
-        for (const w of targetWords) {
-          if (hay.includes(w)) matched += 1;
+    // Tier 1: 320kbps Studio AAC Catalog (~220ms)
+    try {
+      const studioMatches = await searchStudioTracks(searchQuery, 6, 2000);
+      if (studioMatches.length > 0) {
+        let best = null;
+        let bestScore = -Infinity;
+
+        for (const m of studioMatches) {
+          const hay = `${m.title} ${m.artist}`.toLowerCase();
+          let matched = 0;
+          for (const w of targetWords) {
+            if (hay.includes(w)) matched += 1;
+          }
+          const overlapRatio = targetWords.length > 0 ? matched / targetWords.length : 0.5;
+          let score = overlapRatio * 100;
+          if (cleaned.artist && hay.includes(cleaned.artist.toLowerCase().split(/\s+/)[0])) {
+            score += 20;
+          }
+          if (track.durationSec > 20 && m.durationSec > 20) {
+            const diff = Math.abs(track.durationSec - m.durationSec);
+            if (diff <= 15) score += 20;
+            else if (diff > 60) score -= 35;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            best = m;
+          }
         }
-        const overlapRatio = targetWords.length > 0 ? matched / targetWords.length : 0.5;
-        let score = overlapRatio * 100;
-        if (cleaned.artist && hay.includes(cleaned.artist.toLowerCase().split(/\s+/)[0])) {
-          score += 20;
-        }
-        if (track.durationSec > 20 && m.durationSec > 20) {
-          const diff = Math.abs(m.durationSec - track.durationSec);
-          if (diff <= 15) score += 20;
-          else if (diff > 60) score -= 35;
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          best = m;
+
+        if (best && bestScore >= 50) {
+          track.directMediaUrl = best.directMediaUrl;
+          if (!track.thumbnail && best.thumbnail) track.thumbnail = best.thumbnail;
+          if (!track.durationSec && best.durationSec) track.durationSec = best.durationSec;
+          return { url: best.directMediaUrl, source: 'studio' };
         }
       }
-
-      // Require solid match so non-music clips don't play an unrelated song
-      if (best && bestScore >= 50) {
-        track.directMediaUrl = best.directMediaUrl;
-        if (!track.thumbnail && best.thumbnail) track.thumbnail = best.thumbnail;
-        if (!track.durationSec && best.durationSec) track.durationSec = best.durationSec;
-        return { url: best.directMediaUrl, source: 'studio' };
-      }
+    } catch {
+      // fall through to Tier 2
     }
-  } catch {
-    // fall through to Tier 2
-  }
 
-  // Tier 2: Pure-Node SoundCloud Full-Track v2 (~400ms)
-  const sc = await resolveSoundCloudDirectStream(searchQuery, track.durationSec);
-  if (sc?.url) {
-    track.directMediaUrl = sc.url;
-    if (!track.thumbnail && sc.thumbnail) track.thumbnail = sc.thumbnail;
-    if (!track.durationSec && sc.durationSec) track.durationSec = sc.durationSec;
-    return sc;
+    // Tier 2: Pure-Node SoundCloud Full-Track v2 (~400ms)
+    const sc = await resolveSoundCloudDirectStream(searchQuery, track.durationSec);
+    if (sc?.url) {
+      track.directMediaUrl = sc.url;
+      if (!track.thumbnail && sc.thumbnail) track.thumbnail = sc.thumbnail;
+      if (!track.durationSec && sc.durationSec) track.durationSec = sc.durationSec;
+      return sc;
+    }
   }
 
   return null;

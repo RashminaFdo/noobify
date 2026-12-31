@@ -27,6 +27,7 @@ function normalizeTrack(raw, requestedBy = null) {
     resolvedUrl: raw.resolvedUrl || (raw.source === 'youtube' || raw.isDirect ? raw.url : null),
     directMediaUrl: raw.directMediaUrl || (raw.isDirect ? raw.url : null),
     streamQuery: String(raw.streamQuery || '').trim(),
+    originalQuery: raw.originalQuery ? String(raw.originalQuery).trim() : null,
     thumbnail: String(raw.thumbnail || '').trim(),
     source: raw.source || 'youtube',
     isLive: Boolean(raw.isLive),
@@ -80,8 +81,8 @@ export async function resolvePlayableUrl(track) {
   if (track.directMediaUrl && isUrl(track.directMediaUrl)) return track.directMediaUrl;
   if (track.isDirect && isUrl(track.url)) return track.url;
 
-  // When cookies.txt is configured and this is a YouTube track, ALWAYS play the exact YouTube video!
-  if (track.source === 'youtube' && isUrl(track.url) && getYtDlpCookiesPath()) {
+  // For explicit YouTube tracks, ALWAYS keep the exact YouTube URL for our zero-cookie PO Token + WARP primary engine!
+  if (track.source === 'youtube' && isUrl(track.url)) {
     track.resolvedUrl = track.url;
     return track.url;
   }
@@ -797,7 +798,7 @@ export async function resolveQuery(input, requestedBy = null, options = {}) {
   if (results.length === 0) {
     throw new Error(`No results found for "${query}".`);
   }
-  const top = { ...results[0], requestedBy };
+  const top = { ...results[0], originalQuery: query, requestedBy };
   return {
     isPlaylist: false,
     playlistName: null,

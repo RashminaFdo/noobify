@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { ClientType, Constants, Innertube, Log, Platform, UniversalCache } from 'youtubei.js';
 import { getMasterCookiesPath } from './binaries.js';
 import { resetCookieAlert } from './cookieAlert.js';
-import { markCookiesFresh } from './cookieKeeper.js';
+import { isCookieSessionHealthy, markCookiesFresh, markCookiesStale } from './cookieKeeper.js';
 
 Log.setLevel(Log.Level.NONE);
 
@@ -52,6 +52,9 @@ Platform.shim.eval = async (data, env) => {
 let tvInnertubeInstance = null;
 let tvInnertubePromise = null;
 let oauthLoggedIn = false;
+let tvOAuthConsecutiveUnplayable = 0;
+let tvOAuthCircuitOpen = false;
+let tvOAuthStatusReason = null;
 
 let anonInnertubeInstance = null;
 let anonInnertubePromise = null;
@@ -119,7 +122,7 @@ export function saveMasterCookiesTxt(rawText) {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   try { fs.chmodSync(targetPath, 0o600); } catch { /* ignore if not yet created */ }
   fs.writeFileSync(targetPath, rawText, { encoding: 'utf8', mode: 0o600 });
-  try { fs.chmodSync(targetPath, 0o444); } catch { /* ignore */ }
+  try { fs.chmodSync(targetPath, 0o600); } catch { /* ignore */ }
 
   // Reset cached cookie client & expiry alert so fresh cookies take over immediately
   cookieInnertubeInstance = null;
@@ -147,9 +150,12 @@ export function getYouTubeAuthStatus() {
   const cookiesPath = getMasterCookiesPath();
   let cookiesAuthValid = false;
   let cookieCount = 0;
+  let cookiesFileMode = null;
 
   if (cookiesPath) {
     try {
+      const stat = fs.statSync(cookiesPath);
+      cookiesFileMode = (stat.mode & 0o777).toString(8).padStart(3, '0');
       const raw = fs.readFileSync(cookiesPath, 'utf8');
       const parsed = parseNetscapeCookies(raw);
       cookiesAuthValid = parsed.hasAuthCookies;
@@ -161,18 +167,24 @@ export function getYouTubeAuthStatus() {
 
   return {
     oauthConnected: Boolean(oauthLoggedIn || tvInnertubeInstance?.session?.logged_in || hasCachedOAuthCredentials()),
+    tvOAuthCircuitOpen,
+    tvOAuthStatusReason,
     oauthCacheDir: OAUTH_CACHE_DIR,
     cookiesFilePresent: Boolean(cookiesPath),
     cookiesAuthValid,
     cookieCount,
+    cookiesFileMode,
   };
 }
 
 /**
  * Returns the cookie-authenticated Innertube client backed by master cookies.txt.
- * Automatically hot-reloads whenever cookies.txt changes on disk (zero restart required!).
+ * Immediately returns null when CookieKeeper's circuit breaker is open so dead cookies are NEVER sent!
  */
 export async function getCookieInnertube() {
+  if (!isCookieSessionHealthy()) {
+    return null;
+  }
   const masterPath = getMasterCookiesPath();
   if (!masterPath) {
     cookieInnertubeInstance = null;
@@ -450,17 +462,16 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
     return { ok: false, error: 'Invalid YouTube video ID.' };
   }
 
-  // Lazy attempt descriptors: try fast ANON:ANDROID_VR first (saves account cookies & takes ~250ms),
-  // then lazily initialize cookie-authenticated Innertube only if ANON:ANDROID_VR needs auth!
-  const attempts = [
-    { getYt: getAnonInnertube, client: 'ANDROID_VR', label: 'ANON:ANDROID_VR' },
-    { getYt: getCookieInnertube, client: 'YTMUSIC', label: 'COOKIE:YTMUSIC' },
-    { getYt: getCookieInnertube, client: 'WEB', label: 'COOKIE:WEB' },
-    { getYt: getCookieInnertube, client: 'MWEB', label: 'COOKIE:MWEB' },
-    { getYt: getCookieInnertube, client: 'TV', label: 'COOKIE:TV' },
-  ];
+  const attempts = [];
+  if (isCookieSessionHealthy()) {
+    attempts.push(
+      { getYt: getCookieInnertube, client: 'YTMUSIC', label: 'COOKIE:YTMUSIC' },
+      { getYt: getCookieInnertube, client: 'WEB', label: 'COOKIE:WEB' },
+      { getYt: getCookieInnertube, client: 'MWEB', label: 'COOKIE:MWEB' }
+    );
+  }
 
-  if (oauthLoggedIn || hasCachedOAuthCredentials()) {
+  if (!tvOAuthCircuitOpen && (oauthLoggedIn || hasCachedOAuthCredentials())) {
     attempts.push({
       getYt: async () => {
         const tvYt = await getInnertube();
@@ -472,9 +483,8 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
   }
 
   attempts.push(
-    { getYt: getAnonInnertube, client: 'IOS', label: 'ANON:IOS' },
-    { getYt: getAnonInnertube, client: 'TV_SIMPLY', label: 'ANON:TV_SIMPLY' },
-    { getYt: getAnonInnertube, client: 'WEB_EMBEDDED', label: 'ANON:WEB_EMBEDDED' }
+    { getYt: getAnonInnertube, client: 'ANDROID_VR', label: 'ANON:ANDROID_VR' },
+    { getYt: getAnonInnertube, client: 'IOS', label: 'ANON:IOS' }
   );
 
   const CHUNK_SIZE = 10 * 1024 * 1024; // 10 MB bounded chunks (matches youtubei.js FormatUtils)
@@ -765,6 +775,14 @@ export async function openInnertubeAudioStream(videoId, { preflightMs = 7000 } =
       lastError = err?.message || String(err);
       if (label.startsWith('COOKIE:') && /sign in|not a bot|login|unavailable|no matching/i.test(lastError)) {
         skipRemainingCookieClients = true;
+        markCookiesStale(`Innertube ${label}: ${lastError.slice(0, 80)}`);
+      }
+      if (label === 'OAUTH:TV' && /unplayable|reload|login|not a bot|no matching/i.test(lastError)) {
+        tvOAuthConsecutiveUnplayable += 1;
+        if (tvOAuthConsecutiveUnplayable >= 2) {
+          tvOAuthCircuitOpen = true;
+          tvOAuthStatusReason = 'Token refreshed, but YouTube TV client blocked music streams';
+        }
       }
     }
   }
