@@ -3,6 +3,7 @@ import { ActivityType, Client, Collection, Events, GatewayIntentBits, MessageFla
 import { commands } from './commands/index.js';
 import { ensureYtDlp, getFfmpegPath, getMasterCookiesPath } from './services/binaries.js';
 import { startCookieKeeperDaemon } from './services/cookieKeeper.js';
+import { prewarmYouTubeEngine } from './services/youtubeAuth.js';
 import { playerManager } from './services/playerManager.js';
 import { handleRequestChannelMessage } from './services/requestChannel.js';
 import { announceUpdateIfNeeded } from './services/changelog.js';
@@ -47,6 +48,9 @@ function createBotClient(withMessageContent = true) {
     playerManager.init(readyClient);
     initCookieAlert(readyClient);
     startCookieKeeperDaemon(getMasterCookiesPath);
+    prewarmYouTubeEngine().catch((err) =>
+      console.warn('[Noobify] YouTube engine prewarm warning:', err?.message || err)
+    );
     await playerManager.restore247Sessions(readyClient);
     await announceUpdateIfNeeded(readyClient);
     if (!httpServer) {

@@ -8,6 +8,7 @@ import {
   searchStudioTracks,
   searchYouTubeInnerTube,
 } from './fastAudioEngine.js';
+import { getWarpZeroCookieInnertube } from './youtubeAuth.js';
 
 const spotify = spotifyUrlInfo(fetch);
 
@@ -558,18 +559,87 @@ async function resolveYouTubeMixInnerTube(videoId, playlistId, requestedBy, limi
   }
 }
 
+/**
+ * Ultra-fast pure-Node YouTube Public Playlist resolver (PL..., OLAK..., etc. ~500ms, ZERO Python!).
+ * Replaces slow 15-40s yt-dlp --flat-playlist calls on 1-vCPU VMs.
+ */
+async function resolveYouTubePlaylistInnerTube(playlistId, requestedBy, maxItems = 200) {
+  try {
+    const yt = await getWarpZeroCookieInnertube();
+    let pl = await yt.getPlaylist(playlistId);
+    if (!pl) return null;
+
+    const tracks = [];
+    const seen = new Set();
+    const pushVideos = (items) => {
+      for (const v of items || []) {
+        const vid = v?.id;
+        if (!vid || seen.has(vid)) continue;
+        const title = v?.title?.toString?.() || v?.title?.text || '';
+        if (!title || title === '[Deleted video]' || title === '[Private video]') continue;
+        seen.add(vid);
+        const artist = v?.author?.name || v?.short_byline?.toString?.() || '';
+        const durationSec = Number(v?.duration?.seconds || 0);
+        const thumb =
+          v?.thumbnails?.[0]?.url || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+        tracks.push(
+          normalizeTrack(
+            {
+              title,
+              artist,
+              durationSec,
+              url: `https://www.youtube.com/watch?v=${vid}`,
+              resolvedUrl: `https://www.youtube.com/watch?v=${vid}`,
+              streamQuery: `${artist ? `${artist} - ` : ''}${title}`,
+              thumbnail: thumb,
+              source: 'youtube',
+            },
+            requestedBy
+          )
+        );
+        if (tracks.length >= maxItems) return;
+      }
+    };
+
+    pushVideos(pl.videos);
+    let pages = 0;
+    while (tracks.length < maxItems && pl.has_continuation && pages < 3) {
+      pages += 1;
+      pl = await pl.getContinuation();
+      pushVideos(pl.videos);
+    }
+
+    if (tracks.length === 0) return null;
+    return {
+      isPlaylist: tracks.length > 1,
+      playlistName: pl.info?.title || 'YouTube Playlist',
+      source: 'youtube',
+      coverUrl: pl.info?.thumbnails?.[0]?.url || tracks[0].thumbnail || '',
+      tracks,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function resolveYouTubeOrYtDlpUrl(rawUrl, requestedBy, options = {}) {
   const source = detectSourceFromUrl(rawUrl);
   const parsedUrl = new URL(rawUrl);
   const listParam = parsedUrl.searchParams.get('list');
   const hasListParam = Boolean(listParam) || parsedUrl.pathname.includes('/playlist');
-  const maxPlaylistItems = options.maxPlaylistItems || 60;
+  const maxPlaylistItems = options.maxPlaylistItems || 200;
 
-  // Ultra-fast path 1: YouTube Mix (list=RD...) via pure-Node InnerTube JSON (~1s!)
+  // Ultra-fast path 1: YouTube Mix (list=RD...) via pure-Node InnerTube JSON (~600ms!)
   if (source === 'youtube' && listParam && listParam.startsWith('RD') && !options.preferSingle) {
     const vid = extractYouTubeVideoId(rawUrl);
-    const mix = await resolveYouTubeMixInnerTube(vid, listParam, requestedBy, maxPlaylistItems);
+    const mix = await resolveYouTubeMixInnerTube(vid, listParam, requestedBy, Math.min(maxPlaylistItems, 60));
     if (mix) return mix;
+  }
+
+  // Ultra-fast path 1b: Public YouTube Playlist (list=PL..., OLAK..., etc.) via pure-Node InnerTube (~600ms!)
+  if (source === 'youtube' && listParam && !listParam.startsWith('RD') && !options.preferSingle) {
+    const pl = await resolveYouTubePlaylistInnerTube(listParam, requestedBy, maxPlaylistItems);
+    if (pl) return pl;
   }
 
   // Ultra-fast path 2: Single YouTube Video via oEmbed (~120ms!) + fast fallback

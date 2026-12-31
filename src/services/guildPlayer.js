@@ -12,6 +12,7 @@ import { buildErrorEmbed } from '../utils/embeds.js';
 import { db } from './database.js';
 import { createTrackResource, computeLogVolume } from './streamFactory.js';
 import { fetchRelatedTracks, resolvePlayableUrl } from './resolver.js';
+import { prewarmTrackStream } from './youtubeAuth.js';
 import { liveLyricsController } from './liveLyricsController.js';
 import { LiveHudController } from './liveHudController.js';
 
@@ -204,6 +205,14 @@ export class GuildPlayer {
     if (!this.current && !this.isTransitioning) {
       return this.playNextTrack();
     }
+    // Pre-warm the next queued track in the background so Skip/Auto-Advance starts in <500ms!
+    if (this.queue[0]) {
+      if (this.queue[0].source === 'youtube') {
+        prewarmTrackStream(this.queue[0]).catch(() => {});
+      } else if (!this.queue[0].resolvedUrl && !this.queue[0].isDirect) {
+        resolvePlayableUrl(this.queue[0]).catch(() => {});
+      }
+    }
     this.hud.refresh().catch(() => {});
     this.notifyRequestChannel();
     return Promise.resolve(this.current);
@@ -233,9 +242,13 @@ export class GuildPlayer {
       this.audioPlayer.play(streamSession.resource);
       this.isTransitioning = false;
 
-      // Prefetch next track in background for instant gapless transition
-      if (this.queue[0] && !this.queue[0].resolvedUrl && !this.queue[0].isDirect) {
-        resolvePlayableUrl(this.queue[0]).catch(() => {});
+      // Prefetch/prewarm next track in background for instant gapless transition (<500ms!)
+      if (this.queue[0]) {
+        if (this.queue[0].source === 'youtube') {
+          prewarmTrackStream(this.queue[0]).catch(() => {});
+        } else if (!this.queue[0].resolvedUrl && !this.queue[0].isDirect) {
+          resolvePlayableUrl(this.queue[0]).catch(() => {});
+        }
       }
 
       // Single unified live HUD refresh (updates Voice Chat + Text Chat + VC Sidebar Status!)
